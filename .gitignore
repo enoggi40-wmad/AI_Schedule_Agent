@@ -7,3 +7,19 @@ data/todo_calendar.html
 *.pyc
 __pycache__/
 .venv/
+
+# API keys and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# SQLite databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+
+# Evaluation results
+evaluation_pilot/results/
