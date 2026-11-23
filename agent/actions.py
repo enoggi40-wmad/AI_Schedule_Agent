@@ -33,6 +33,7 @@ class AgentContextV26:
     title_edit_draft: dict | None = None
     last_displayed_todo_ids: list = field(default_factory=list)
     last_response_kind: str | None = None
+    last_read_session: tuple | None = None
 
 
 def _change_summary(action, args, rows=None):
@@ -400,19 +401,45 @@ _SCHEDULE_TITLE_METADATA = re.compile(
 
 
 def _schedule_title(raw, proposed=''):
-    """Clean unquoted titles taken from a natural-language registration request."""
-    suffix = _SCHEDULE_CREATE_SUFFIX.search(raw)
-    if not suffix and _SCHEDULE_TITLE_METADATA.search(raw):
-        suffix = _TIMED_CREATE_SUFFIX.search(raw)
-    if suffix or re.search(r'(?:추가|등록|만들어)\s*(?:해)?\s*(?:줘|주세요)[.!]?$', raw):
-        quoted = re.findall(r'"([^"]+)"|“([^”]+)”|\'([^\']+)\'|‘([^’]+)’', raw)
-        if len(quoted) == 1:
-            return next(value for value in quoted[0] if value)
-    if not suffix or re.search(r'제목\s*(?:은|을|[:：])|["“”\'‘’]', raw):
+    """Extract a title from the registration clause and its supporting text."""
+    quotes = r'"([^"]+)"|“([^”]+)”|\'([^\']+)\'|‘([^’]+)’'
+    clauses = re.split(r'(?<=[.!?])\s+', raw)
+    requests = []
+    for index, clause in enumerate(clauses):
+        suffix = _SCHEDULE_CREATE_SUFFIX.search(clause)
+        if not suffix and _SCHEDULE_TITLE_METADATA.search(raw):
+            suffix = _TIMED_CREATE_SUFFIX.search(clause)
+        if suffix:
+            requests.append((index, suffix.start()))
+    if len(requests) != 1:
         return proposed
-    body = raw[:suffix.start()].strip()
+    index, end = requests[0]
+    body = clauses[index][:end].strip()
+    request_text = ' '.join([*clauses[:index], body])
+    explicit = re.search(r'(?:^|[\s,，])제목\s*[:：]\s*(.+)', request_text)
+    if explicit:
+        explicit_quote = re.match(quotes, explicit.group(1))
+        if explicit_quote:
+            return next(value for value in explicit_quote.groups() if value)
+        value = re.split(r'[.!?](?:\s|$)|[,，]', explicit.group(1), maxsplit=1)[0].strip()
+        return value.strip('"“”\'‘’').strip()
+    quoted = re.findall(quotes, request_text)
+    if len(quoted) == 1:
+        return next(value for value in quoted[0] if value)
+    if re.search(r'제목\s*(?:은|을)|["“”\'‘’]', request_text):
+        return proposed
+    if index and re.fullmatch(
+            r'(?:시작\s*(?:으로|해서)|이대로|그렇게)?',
+            _SCHEDULE_TITLE_METADATA.sub(' ', body).strip()):
+        activity = _SCHEDULE_TITLE_METADATA.sub(' ', clauses[index - 1]).strip(' ,，.!?')
+        activity = re.sub(r'\s*(?:할\s*거야|하려고\s*해|할\s*예정이야)\s*$', '', activity)
+        if activity:
+            return ' '.join(activity.split())
     if not _SCHEDULE_TITLE_METADATA.sub(' ', body).strip(' ,，.'):
         return ''
+    if index < len(clauses) - 1:
+        # Use the action clause rather than a model title copied from a trailing qualifier.
+        return ' '.join(_SCHEDULE_TITLE_METADATA.sub(' ', body).split()).strip(' ,，.')
     source = proposed or body
     if proposed and not re.search(rf'(?<!\w){re.escape(proposed)}(?!\w)', body):
         source = re.sub(r'\s*일정$', '', proposed).strip()

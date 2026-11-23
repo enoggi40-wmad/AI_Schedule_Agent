@@ -77,9 +77,9 @@ def main():
             ctx = AgentContextV26(ui_mode="streamlit")
 
     fallback = lambda _: {"content": ""}
-    for key in ("E12", "E15", "E18", "E19", "E22", "E23", "E42", "E43", "E47", "E48", "E50",
+    for key in ("E12", "E15", "E17", "E18", "E19", "E20", "E22", "E23", "E24", "E42", "E43", "E47", "E48", "E50",
                 "E52", "E53", "E54", "E61", "E62", "E63", "E80", "E83", "E84",
-                "E85", "E90", "E91", "E92", "E93"):
+                "E85", "E89", "E90", "E91", "E92", "E93"):
         case, ctx, initial = start(key)
         client = fallback if key in {"E12", "E15", "E18", "E19", "E22", "E23", "E80",
                                      "E90", "E91", "E92", "E93"} else no_model
@@ -90,6 +90,31 @@ def main():
         assert grade_turn(key, proposal, result["status"], ctx.pending or {}, "") == "PASS", (key, result, ctx.pending)
         assert turn("응", ctx)["status"] == "committed", key
         assert verify_database(initial, snapshot(db), case["expected_db"]), key
+
+    day = bundle["fixtures"]["baseline"]["work_sessions"][0]["work_date"]
+    next_day = cases["E17"]["expected_db"]["date"]
+    for text, title in (
+        (f'{next_day}, 13:10, 25분, 제목: "도면 수정, 1차". 그대로 일정 등록해줘', '도면 수정, 1차'),
+        (f'한 시간 동안 서류 정리하려고 해. {next_day} 오전 9시 시작으로 등록해줘', '서류 정리'),
+        (f'{next_day} 18:00에 25분짜리 산책 일정 등록해줘. 이전 산책은 유지해 줘', '산책'),
+    ):
+        _, ctx, initial = start("E17")
+        assert turn(text, ctx)["status"] == "awaiting_user_approval"
+        assert ctx.pending["args"]["title"] == title and snapshot(db) == initial
+
+    _, ctx, initial = start("E89")
+    move = f'그 회차를 {next_day} 16:00으로 옮겨줘'
+    assert turn(move, ctx)["status"] == "needs_information" and ctx.pending is None
+    assert turn(f'{day} 운동 일정 시작 시각을 알려주세요', ctx)["status"] == "answered"
+    assert turn('TODO 목록 보여줘', ctx)["status"] == "answered"
+    assert turn(move, ctx)["status"] == "needs_information" and ctx.pending is None
+    assert snapshot(db) == initial
+    assert turn(f'{day} 운동 시작 시각 알려줘', ctx)["status"] == "answered"
+    db.execute("UPDATE work_sessions SET start_time='15:10' WHERE id=1")
+    db.commit()
+    changed = snapshot(db)
+    assert turn(move, ctx)["status"] == "needs_information" and ctx.pending is None
+    assert snapshot(db) == changed
 
     for key, expected in (("E30", "90분"), ("E34", "3개")):
         case, ctx, initial = start(key)

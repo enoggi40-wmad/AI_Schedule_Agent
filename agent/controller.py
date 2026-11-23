@@ -12,7 +12,7 @@ from services.legacy import session_collision, session_valid
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
 from agent.actions import _schedule_title
-from agent.readers import _date
+from agent.readers import _date, _snapshot
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -709,7 +709,7 @@ def _direct_bulk_reschedule(raw, ctx):
     return _stage_bulk_or_ask_conflict({**d, 'time': ev['time_value']}, ctx)
 
 
-def _direct_reschedule(raw, ctx):
+def _direct_reschedule(raw, ctx, previous_read=None):
     """Resolve a clearly named, date-specific session edit from the real DB.
     A small local model may skip search_todos and invent an ID. This guarded
     path performs the required lookup in Python instead. It never writes before
@@ -720,19 +720,30 @@ def _direct_reschedule(raw, ctx):
     if re.search(r'삭제|지워|취소|완료', raw):
         return None
     ev = _user_evidence(raw)
-    if not ev['date_value']:
-        return None  # Do not invent the target date.
-    # Require a recognizable task title. '내일 일정 수정' is too ambiguous.
-    rows = _session_query(ev['date_value'], ev['date_value'])
     compact = lambda x: re.sub(r'[^0-9a-z가-힣]', '', str(x).lower())
     utterance = compact(raw)
-    matches = []
-    for row in rows:
-        title = compact(row['title'])
-        # Generic suffixes should not prevent matching '운동' to '운동 일정'.
-        base = re.sub(r'(일정|하기)$', '', title)
-        if (len(title) >= 2 and title in utterance) or (len(base) >= 2 and base in utterance):
-            matches.append(row)
+    reference = re.match(r'^그\s+(.+?)(?:을|를)(?=\s|$)', raw)
+    dates = re.findall(r'\d{4}-\d{1,2}-\d{1,2}', raw)
+    if reference:
+        if previous_read is None:
+            return _reply(ctx, 'needs_information', '어떤 직전 일정을 옮길지 날짜와 제목을 알려줘.')
+        saved_snapshot, saved_title = previous_read
+        candidates = _session_query(saved_snapshot[2], saved_snapshot[2])
+        matches = [row for row in candidates if _snapshot(row) == saved_snapshot and row['title'] == saved_title]
+        referred = compact(reference.group(1))
+        title = compact(saved_title)
+        if not matches or referred not in {'일정', '회차', title, title + '일정', title + '회차'}:
+            return _reply(ctx, 'needs_information', '직전 조회와 일치하는 일정을 확인할 수 없어. 날짜와 제목을 알려줘.')
+    else:
+        if not ev['date_value']:
+            return None
+        rows = _session_query(ev['date_value'], ev['date_value'])
+        matches = []
+        for row in rows:
+            title = compact(row['title'])
+            base = re.sub(r'(일정|하기)$', '', title)
+            if (len(title) >= 2 and title in utterance) or (len(base) >= 2 and base in utterance):
+                matches.append(row)
     if not matches:
         return None
     if len(matches) != 1:
@@ -752,12 +763,12 @@ def _direct_reschedule(raw, ctx):
     ctx.selected_todo_id = target['todo_id']
     ctx.last_session_ids = {target['id']}
     ctx.last_session_id = target['id']
-    ctx.last_range = (ev['date_value'], ev['date_value'])
-    _audit('direct_reschedule_lookup', date=ev['date_value'], session_id=target['id'])
-    dates = re.findall(r'\d{4}-\d{1,2}-\d{1,2}', raw)
-    if len(dates) > 2:
+    ctx.last_range = (target['work_date'], target['work_date'])
+    _audit('direct_reschedule_lookup', date=target['work_date'], session_id=target['id'])
+    if len(dates) > (1 if reference else 2):
         return _reply(ctx, 'needs_information', '변경 후 날짜를 하나로 지정해 줘.')
-    destination = _date(dates[1]) if len(dates) == 2 else target['work_date']
+    destination = ((ev['date_value'] or target['work_date']) if reference
+                   else _date(dates[1]) if len(dates) == 2 else target['work_date'])
     return _stage_reschedule({'session_id':target['id'], 'date':destination,
                               'time':ev['time_value']}, ctx)
 def _direct_todo_id_edit(raw, ctx):
@@ -911,6 +922,22 @@ def _direct_todo_read(raw, ctx):
     return None
 
 
+def _direct_session_start(raw, ctx):
+    match = re.fullmatch(
+        r'(\d{4}-\d{1,2}-\d{1,2})\s+(.+?)\s+(?:일정\s+)?'
+        r'시작\s*(?:시간|시각)(?:은|을)?\s*(?:알려\s*줘|알려\s*주세요|언제야)[?.!]?', raw)
+    if not match:
+        return None
+    day = _date(match.group(1))
+    title = match.group(2).strip('"“”\'‘’')
+    rows = [row for row in _session_query(day, day) if row['title'] == title]
+    if len(rows) != 1:
+        return _reply(ctx, 'needs_information', '해당 날짜에 일정을 하나로 특정할 수 없어. 제목이나 회차를 확인해 줘.')
+    row = rows[0]
+    ctx.last_read_session = (_snapshot(row), row['title'])
+    return _reply(ctx, 'answered', f"{day} {row['title']}의 시작 시각은 {row['start_time']}이야.")
+
+
 def _direct_named_delete(raw, ctx):
     if not re.search(r'(?:삭제해줘|지워줘)(?:[.!]|$)', raw):
         return None
@@ -948,6 +975,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
     user_text=raw.strip()
     if not user_text:
         return None
+    previous_read, ctx.last_read_session = ctx.last_read_session, None
     ctx.last_user_text = user_text
     ctx.messages.append({'role':'user','content':user_text})
     _audit('user_input', text=user_text)
@@ -1091,6 +1119,9 @@ def agent_turn_v26(raw,ctx,*,client=None):
             direct = _direct_todo_read(user_text, ctx)
             if direct is not None:
                 return direct
+            direct = _direct_session_start(user_text, ctx)
+            if direct is not None:
+                return direct
         except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
             return _reply(ctx, 'error', str(exc))
     if ctx.last_response_kind == 'todo_list' and not _is_todo_list_request(user_text):
@@ -1108,9 +1139,14 @@ def agent_turn_v26(raw,ctx,*,client=None):
             direct = _direct_bulk_reschedule(user_text, ctx)
             if direct is not None:
                 return direct
-            direct = _direct_reschedule(user_text, ctx)
+            direct = _direct_reschedule(user_text, ctx, previous_read)
             if direct is not None:
                 return direct
+            if re.search(r'제목\s*[:：]|(?<=[.!?])\s+', user_text):
+                title = _schedule_title(user_text)
+                evidence = _user_evidence(user_text)
+                if title and evidence['date_value'] and evidence['time_value'] and evidence['minutes_value']:
+                    return _stage_create({'title': title}, ctx)
         except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
             return _reply(ctx, 'error', str(exc))
     # 지나치게 긴 대화는 최근 메시지 위주로 유지한다. 대화 중 도구 호출 페어는 보존.
