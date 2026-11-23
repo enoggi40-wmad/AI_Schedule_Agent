@@ -1,0 +1,9 @@
+# Keep personal data and generated outputs out of Git
+data/*.db
+data/*.db-*
+data/*.sqlite3
+data/logs/
+data/todo_calendar.html
+*.pyc
+__pycache__/
+.venv/

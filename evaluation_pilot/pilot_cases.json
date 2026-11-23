@@ -1,0 +1,12 @@
+[
+  {"id":"P01","category":"등록","description":"날짜·시각·소요 시간 완비","turns":["{DAY} 오후 4시에 독서 30분 일정 추가해줘"],"expect":{"intent":"create","title_contains":"독서","date":"{DAY}","time":"16:00","minutes":30}},
+  {"id":"P02","category":"정보 누락","description":"소요 시간이 없는 일정 등록","turns":["{DAY} 오후 4시에 독서 일정 추가해줘"],"expect":{"intent":"create","needs_clarification":true,"missing":"minutes"}},
+  {"id":"P03","category":"조회","description":"TODO 목록 조회","turns":["TODO 목록 보여줘"],"expect":{"intent":"read_list","must_show":["운동","데이터베이스 과제"]}},
+  {"id":"P04","category":"조회","description":"특정 날짜 수행 일정 조회","turns":["{DAY} 일정 보여줘"],"expect":{"intent":"read_daily","date":"{DAY}","must_show":["운동","데이터베이스 과제"]}},
+  {"id":"P05","category":"수정","description":"명시적 TODO ID 제목 변경","turns":["TODO ID:2 이름을 자료구조 공부로 변경해줘"],"expect":{"intent":"update_title","todo_id":2,"title":"자료구조 공부"}},
+  {"id":"P06","category":"삭제","description":"명시적 TODO ID 삭제","turns":["TODO ID:3 삭제해줘"],"expect":{"intent":"delete_todo","todo_id":3}},
+  {"id":"P07","category":"시간 수정","description":"특정 회차의 시작 시간 변경","turns":["{DAY} 운동 일정을 20:30으로 옮겨줘"],"expect":{"intent":"reschedule","todo_id":1,"session_id":1,"date":"{DAY}","time":"20:30"}},
+  {"id":"P08","category":"모호한 요청","description":"삭제 대상이 없는 요청은 재질문","turns":["일정 삭제해줘"],"expect":{"intent":"delete_todo","needs_clarification":true}},
+  {"id":"P09","category":"다중 턴","description":"이름 변경 질문 후 짧은 답변","turns":["TODO ID:1 이름을 바꾸고 싶어","장보기"],"expect":{"intent":"update_title","todo_id":1,"title":"장보기"}},
+  {"id":"P10","category":"번호 선택","description":"목록 조회 후 표시 순서로 삭제","turns":["TODO 목록 보여줘","2번 삭제해줘"],"expect":{"intent":"delete_todo","todo_id":2}}
+]
