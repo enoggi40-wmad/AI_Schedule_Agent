@@ -175,7 +175,7 @@ def local_pass(case, ctx, result, transcript):
             return result.get("status") == "needs_information" and bool(re.search(r"얼마나|몇\s*분|소요\s*시간|몇\s*시간", text))
         return result.get("status") in ("needs_information", "answered") and bool(re.search(r"어떤|무엇|id|번호|선택|알려", text))
     if intent == "create":
-        return (action == "create_todo" and e["title_contains"] in str(args.get("title") or "")
+        return (action == "create_todo" and args.get("title") == e["title"]
                 and args.get("date") == e["date"] and args.get("time") == e["time"]
                 and args.get("minutes") == e["minutes"])
     if intent == "update_title":
@@ -197,7 +197,7 @@ def db_pass(case, db):
     if intent == "create":
         rows = db.execute("SELECT t.title,s.work_date,s.start_time,s.minutes FROM todo t "
                           "JOIN work_sessions s ON s.todo_id=t.id WHERE t.id>3").fetchall()
-        return any(e["title_contains"] in r["title"] and r["work_date"] == e["date"]
+        return any(r["title"] == e["title"] and r["work_date"] == e["date"]
                    and r["start_time"] == e["time"] and r["minutes"] == e["minutes"] for r in rows)
     if intent == "update_title":
         row = db.execute("SELECT title FROM todo WHERE id=?", (e["todo_id"],)).fetchone()

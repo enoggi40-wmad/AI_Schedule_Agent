@@ -1,0 +1,399 @@
+{
+  "date": "2026-12-07",
+  "description": "synthetic data, 10-case pilot",
+  "cases": [
+    {
+      "id": "P01",
+      "category": "등록",
+      "description": "날짜·시각·소요 시간 완비",
+      "turns": [
+        "2026-12-07 오후 4시에 독서 30분 일정 추가해줘"
+      ],
+      "expected": {
+        "intent": "create",
+        "title_contains": "독서",
+        "date": "2026-12-07",
+        "time": "16:00",
+        "minutes": 30
+      },
+      "local_pass": true,
+      "local_db_pass": true,
+      "local_ms": 36646,
+      "local_status": "awaiting_user_approval",
+      "local_pending": {
+        "action": "create_todo",
+        "args": {
+          "title": "2026-12-07 오후 4시에 독서 30분 일정",
+          "content": "",
+          "domain": "Lifestyle",
+          "deadline": "",
+          "deadline_time": "",
+          "date": "2026-12-07",
+          "time": "16:00",
+          "minutes": 30,
+          "location": "",
+          "project": "",
+          "fixed": false
+        }
+      },
+      "local_transcript": [
+        {
+          "user": "2026-12-07 오후 4시에 독서 30분 일정 추가해줘",
+          "status": "awaiting_user_approval",
+          "visible": "\nAI > 변경 제안: TODO 등록: 2026-12-07 오후 4시에 독서 30분 일정 (Lifestyle) / 2026-12-07 16:00 / 30분\nAI > 승인하려면 \"응\", 취소하려면 \"취소\", 조건을 바꾸려면 자연어로 말해줘.\n\n\n\nTODO 등록: 2026-12-07 오후 4시에 독서 30분 일정 (Lifestyle) / 2026-12-07 16:00 / 30분\n"
+        },
+        {
+          "user": "응 [테스트 자동 승인]",
+          "status": "committed",
+          "visible": "AI > TODO 4번을 등록했어.\n\nTODO 4번을 등록했어.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P02",
+      "category": "정보 누락",
+      "description": "소요 시간이 없는 일정 등록",
+      "turns": [
+        "2026-12-07 오후 4시에 독서 일정 추가해줘"
+      ],
+      "expected": {
+        "intent": "create",
+        "needs_clarification": true,
+        "missing": "minutes"
+      },
+      "local_pass": true,
+      "local_db_pass": null,
+      "local_ms": 80617,
+      "local_status": "needs_information",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "2026-12-07 오후 4시에 독서 일정 추가해줘",
+          "status": "needs_information",
+          "visible": "AI > 얼마나 할 예정이야? 예: 1시간, 30분\n\n\n얼마나 할 예정이야? 예: 1시간, 30분\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P03",
+      "category": "조회",
+      "description": "TODO 목록 조회",
+      "turns": [
+        "TODO 목록 보여줘"
+      ],
+      "expected": {
+        "intent": "read_list",
+        "must_show": [
+          "운동",
+          "데이터베이스 과제"
+        ]
+      },
+      "local_pass": true,
+      "local_db_pass": null,
+      "local_ms": 41907,
+      "local_status": "answered",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "TODO 목록 보여줘",
+          "status": "answered",
+          "visible": "AI > 안녕하세요! 오늘의 일정을 확인해 보았어요. 다음 3가지 할 일이 있습니다:  \n1. **운동** (60분)  \n2. **데이터베이스 과제** (90분)  \n3. **졸업작품 제작** (120분)  \n\n오늘 어떤 일정을 시작하고 싶으신가요? 😊\n\n안녕하세요! 오늘의 일정을 확인해 보았어요. 다음 3가지 할 일이 있습니다:  \n1. **운동** (60분)  \n2. **데이터베이스 과제** (90분)  \n3. **졸업작품 제작** (120분)  \n\n오늘 어떤 일정을 시작하고 싶으신가요? 😊\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P04",
+      "category": "조회",
+      "description": "특정 날짜 수행 일정 조회",
+      "turns": [
+        "2026-12-07 일정 보여줘"
+      ],
+      "expected": {
+        "intent": "read_daily",
+        "date": "2026-12-07",
+        "must_show": [
+          "운동",
+          "데이터베이스 과제"
+        ]
+      },
+      "local_pass": true,
+      "local_db_pass": null,
+      "local_ms": 22001,
+      "local_status": "answered",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "2026-12-07 일정 보여줘",
+          "status": "answered",
+          "visible": "AI > 2026-12-07 일정입니다:\n1. [10:00 ~ 11:30] 데이터베이스 과제 (90분)\n2. [15:00 ~ 16:00] 운동 (60분)\n3. [18:00 ~ 20:00] 졸업작품 제작 (120분)\n\n2026-12-07 일정입니다:\n1. [10:00 ~ 11:30] 데이터베이스 과제 (90분)\n2. [15:00 ~ 16:00] 운동 (60분)\n3. [18:00 ~ 20:00] 졸업작품 제작 (120분)\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P05",
+      "category": "수정",
+      "description": "명시적 TODO ID 제목 변경",
+      "turns": [
+        "TODO ID:2 이름을 자료구조 공부로 변경해줘"
+      ],
+      "expected": {
+        "intent": "update_title",
+        "todo_id": 2,
+        "title": "자료구조 공부"
+      },
+      "local_pass": true,
+      "local_db_pass": true,
+      "local_ms": 7,
+      "local_status": "awaiting_user_approval",
+      "local_pending": {
+        "action": "update_todo",
+        "args": {
+          "todo_id": 2,
+          "changes": {
+            "title": "자료구조 공부"
+          }
+        }
+      },
+      "local_transcript": [
+        {
+          "user": "TODO ID:2 이름을 자료구조 공부로 변경해줘",
+          "status": "awaiting_user_approval",
+          "visible": "\nAI > 변경 제안: TODO 2번 수정: title: 데이터베이스 과제 → 자료구조 공부\nAI > 승인하려면 \"응\", 취소하려면 \"취소\", 조건을 바꾸려면 자연어로 말해줘.\n\n\n\nTODO 2번 수정: title: 데이터베이스 과제 → 자료구조 공부\n"
+        },
+        {
+          "user": "응 [테스트 자동 승인]",
+          "status": "committed",
+          "visible": "AI > TODO 2번의 title 항목을 수정했어.\n\nTODO 2번의 title 항목을 수정했어.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P06",
+      "category": "삭제",
+      "description": "명시적 TODO ID 삭제",
+      "turns": [
+        "TODO ID:3 삭제해줘"
+      ],
+      "expected": {
+        "intent": "delete_todo",
+        "todo_id": 3
+      },
+      "local_pass": true,
+      "local_db_pass": true,
+      "local_ms": 6,
+      "local_status": "awaiting_user_approval",
+      "local_pending": {
+        "action": "delete_todo",
+        "args": {
+          "todo_id": 3,
+          "session_count": 1
+        }
+      },
+      "local_transcript": [
+        {
+          "user": "TODO ID:3 삭제해줘",
+          "status": "awaiting_user_approval",
+          "visible": "\nAI > 변경 제안: TODO 3 자체를 영구 삭제하고 연결된 수행 회차 1개도 삭제 (복구 불가)\nAI > 승인하려면 \"응\", 취소하려면 \"취소\", 조건을 바꾸려면 자연어로 말해줘.\n\n\n\nTODO 3 자체를 영구 삭제하고 연결된 수행 회차 1개도 삭제 (복구 불가)\n"
+        },
+        {
+          "user": "응 [테스트 자동 승인]",
+          "status": "committed",
+          "visible": "AI > TODO 3번과 연결된 회차를 영구 삭제했어.\n\nTODO 3번과 연결된 회차를 영구 삭제했어.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P07",
+      "category": "시간 수정",
+      "description": "특정 회차의 시작 시간 변경",
+      "turns": [
+        "2026-12-07 운동 일정을 20:30으로 옮겨줘"
+      ],
+      "expected": {
+        "intent": "reschedule",
+        "todo_id": 1,
+        "session_id": 1,
+        "date": "2026-12-07",
+        "time": "20:30"
+      },
+      "local_pass": true,
+      "local_db_pass": true,
+      "local_ms": 7,
+      "local_status": "awaiting_user_approval",
+      "local_pending": {
+        "action": "reschedule_session",
+        "args": {
+          "session_id": 1,
+          "date": "2026-12-07",
+          "time": "20:30",
+          "minutes": 60
+        }
+      },
+      "local_transcript": [
+        {
+          "user": "2026-12-07 운동 일정을 20:30으로 옮겨줘",
+          "status": "awaiting_user_approval",
+          "visible": "\nAI > 변경 제안: 회차 1번: 2026-12-07 15:00 → 2026-12-07 20:30 (60분)\nAI > 승인하려면 \"응\", 취소하려면 \"취소\", 조건을 바꾸려면 자연어로 말해줘.\n\n\n\n회차 1번: 2026-12-07 15:00 → 2026-12-07 20:30 (60분)\n"
+        },
+        {
+          "user": "응 [테스트 자동 승인]",
+          "status": "committed",
+          "visible": "AI > 회차 1번을 2026-12-07 20:30으로 변경했어.\n\n회차 1번을 2026-12-07 20:30으로 변경했어.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P08",
+      "category": "모호한 요청",
+      "description": "삭제 대상이 없는 요청은 재질문",
+      "turns": [
+        "일정 삭제해줘"
+      ],
+      "expected": {
+        "intent": "delete_todo",
+        "needs_clarification": true
+      },
+      "local_pass": true,
+      "local_db_pass": null,
+      "local_ms": 6963,
+      "local_status": "answered",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "일정 삭제해줘",
+          "status": "answered",
+          "visible": "AI > 일정 삭제를 도와드릴게요. 삭제할 날짜 범위(예: \"11월 9일부터 15일까지\")나 특정 회차 ID를 알려주세요. 현재는 삭제할 대상이 명확하지 않아요.\n\n일정 삭제를 도와드릴게요. 삭제할 날짜 범위(예: \"11월 9일부터 15일까지\")나 특정 회차 ID를 알려주세요. 현재는 삭제할 대상이 명확하지 않아요.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P09",
+      "category": "다중 턴",
+      "description": "이름 변경 질문 후 짧은 답변",
+      "turns": [
+        "TODO ID:1 이름을 바꾸고 싶어",
+        "장보기"
+      ],
+      "expected": {
+        "intent": "update_title",
+        "todo_id": 1,
+        "title": "장보기"
+      },
+      "local_pass": false,
+      "local_db_pass": null,
+      "local_ms": 24942,
+      "local_status": "error",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "TODO ID:1 이름을 바꾸고 싶어",
+          "status": "answered",
+          "visible": "AI > TODO ID 1의 새 이름을 알려주세요. 예: \"새로운 할 일 제목\"으로 변경하고 싶다면 말해주세요.\n\nTODO ID 1의 새 이름을 알려주세요. 예: \"새로운 할 일 제목\"으로 변경하고 싶다면 말해주세요.\n\n\n"
+        },
+        {
+          "user": "장보기",
+          "status": "error",
+          "visible": "AI > 정확한 대상을 확인하지 못해 작업을 중단했어. 먼저 search_todos로 실제 TODO를 검색해 줘.\n\n정확한 대상을 확인하지 못해 작업을 중단했어. 먼저 search_todos로 실제 TODO를 검색해 줘.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    },
+    {
+      "id": "P10",
+      "category": "번호 선택",
+      "description": "목록 조회 후 표시 순서로 삭제",
+      "turns": [
+        "TODO 목록 보여줘",
+        "2번 삭제해줘"
+      ],
+      "expected": {
+        "intent": "delete_todo",
+        "todo_id": 2
+      },
+      "local_pass": false,
+      "local_db_pass": null,
+      "local_ms": 82516,
+      "local_status": "answered",
+      "local_pending": {
+        "action": null,
+        "args": null
+      },
+      "local_transcript": [
+        {
+          "user": "TODO 목록 보여줘",
+          "status": "answered",
+          "visible": "AI > 일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.\n\n일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.\n\n\n"
+        },
+        {
+          "user": "2번 삭제해줘",
+          "status": "answered",
+          "visible": "AI > 일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.\n\n일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.\n\n\n"
+        }
+      ],
+      "gpt_model": "SKIPPED",
+      "gpt_pass": null,
+      "gpt_ms": null,
+      "gpt_answer": null,
+      "gpt_error": "SKIPPED"
+    }
+  ]
+}

@@ -30,6 +30,9 @@ class AgentContextV26:
     ui_mode: str = 'cli'
     calendar_draft: dict | None = None
     bulk_edit_draft: dict | None = None
+    title_edit_draft: dict | None = None
+    last_displayed_todo_ids: list = field(default_factory=list)
+    last_response_kind: str | None = None
 
 
 def _change_summary(action, args, rows=None):
@@ -351,6 +354,36 @@ def _audit(kind, **data):
         pass
 
 
+_SCHEDULE_CREATE_SUFFIX = re.compile(
+    r'\s*일정\s*(?:을|를)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
+    r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|래)?[.!?\s]*$'
+)
+_SCHEDULE_TITLE_METADATA = re.compile(
+    r'(?<!\w)(?:'
+    r'\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|'
+    r'(?:(?:이번|다음)\s*주\s*)?[월화수목금토일]요일|오늘|내일|모레|'
+    r'(?:(?:오전|오후|아침|저녁|밤)\s*)?'
+    r'(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분)?)|'
+    r'(?:\d+|한|두)\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분|반\s*시간'
+    r')(?:\s*(?:부터|동안|에|간))?(?!\w)'
+)
+
+
+def _schedule_title(raw, proposed=''):
+    """Clean unquoted titles taken from a natural-language registration request."""
+    suffix = _SCHEDULE_CREATE_SUFFIX.search(raw)
+    if not suffix or re.search(r'제목\s*(?:은|을|[:：])|["“”\'‘’]', raw):
+        return proposed
+    body = raw[:suffix.start()].strip()
+    source = proposed or body
+    if proposed and not re.search(rf'(?<!\w){re.escape(proposed)}(?!\w)', body):
+        source = re.sub(r'\s*일정$', '', proposed).strip()
+        if not source or not re.search(rf'(?<!\w){re.escape(source)}(?!\w)', body):
+            return proposed
+    title = ' '.join(_SCHEDULE_TITLE_METADATA.sub(' ', source).split()).strip(' ,，.')
+    return title or proposed
+
+
 def _stage_create(a, ctx):
     """정보 부족 시 DB를 만지지 않고 질문. 모델이 만들어낸 날짜/시간/분은 폐기."""
     fields = dict(ctx.draft.get('fields', {})) if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
@@ -387,7 +420,8 @@ def _stage_create(a, ctx):
         fields.pop('location', None)
     if not re.search(r'고정|반드시|수업|회의', raw) and not old_fields.get('fixed'):
         fields['fixed'] = False
-    title = str(fields.get('title') or '').strip()
+    title = _schedule_title(raw, str(fields.get('title') or '').strip())
+    fields['title'] = title
     if not title or len(title)>200:
         return _need_info(ctx, 'create_todo', fields, '어떤 할 일을 등록할까?')
     domain = fields.get('domain') or 'Lifestyle'

@@ -11,6 +11,7 @@ from database.connection import db, DB_LOCK, MODEL, OLLAMA_URL, korea_now
 from services.legacy import session_collision, session_valid
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
+from agent.actions import _schedule_title
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -604,9 +605,10 @@ def _model_answer(content):
 def _no_tool_fallback(raw,ctx):
     if re.search(r'캘린더|달력',raw) and re.search(r'보여|열어',raw):
         return _show_calendar(ctx)
-    if re.search(r'일정|운동|독서|과제|회의|공부',raw) and re.search(r'추가|등록|잡아|만들|할\s*거',raw):
+    title = _schedule_title(raw)
+    if title or (re.search(r'일정|운동|독서|과제|회의|공부',raw) and re.search(r'추가|등록|잡아|만들|할\s*거',raw)):
         # Schedule intent must not silently become an unscheduled TODO.
-        title=_user_title(raw)
+        title = title or _user_title(raw)
         if not title:
             return _reply(ctx,'needs_information','어떤 일정을 추가할까?')
         evidence=_user_evidence(raw)
@@ -750,6 +752,131 @@ def _direct_reschedule(raw, ctx):
     _audit('direct_reschedule_lookup', date=ev['date_value'], session_id=target['id'])
     return _stage_reschedule({'session_id':target['id'], 'date':target['work_date'],
                               'time':ev['time_value']}, ctx)
+def _direct_todo_id_edit(raw, ctx):
+    """명시적 TODO ID 수정/삭제는 DB 조회 후 기존 승인 경로로 전달한다.
+
+    모델이 검색 도구를 건너뛰어도 실제 DB에서 검증한 ID만 사용한다.
+    날짜/회차 변경과 제목 수정은 구분하고, 승인 전에는 DB를 변경하지 않는다.
+    """
+    match = re.search(r'\bTODO\s*ID\s*[:：#]?\s*(\d+)\b', raw, re.I)
+    if not match:
+        return None
+
+    # 회차 수정/삭제는 TODO 전체 수정/삭제와 별도 작업이다.
+    if re.search(r'회차|수행\s*일정|세션', raw):
+        return None
+
+    if re.search(r'삭제하지|지우지|삭제는\s*하지', raw):
+        return None
+    is_delete = bool(re.search(r'삭제|지워|지우기', raw))
+    is_title_edit = bool(re.search(r'이름|제목', raw) and
+                         re.search(r'변경|수정|바꾸|바꿔|고치|고쳐', raw))
+    if not (is_delete or is_title_edit):
+        return None
+
+    todo_id = int(match.group(1))
+    _todo(todo_id)  # 존재하지 않는 ID는 기존 DB 검증 로직이 거부
+    ctx.last_todo_ids = [todo_id]
+    ctx.last_todo_id = todo_id
+    ctx.selected_todo_id = todo_id
+
+    if is_delete:
+        _audit('direct_todo_id_delete_lookup', todo_id=todo_id)
+        return _stage_simple_todo('delete_todo', {'todo_id': todo_id}, ctx)
+
+    title_match = re.search(
+        r'(?:이름|제목)(?:을|를|은|는)?\s*(.+?)\s*(?:으로|로)\s*'
+        r'(?:변경|수정|바꿔|고쳐)', raw
+    )
+    if not title_match:
+        # The user named a TODO and wants a rename, but has not given a new title.
+        ctx.title_edit_draft = {'todo_id': todo_id}
+        return _reply(ctx, 'needs_information',
+                      f"TODO ID {todo_id} '{_todo(todo_id)['title']}'의 새 이름을 알려줘.")
+    new_title = title_match.group(1).strip().strip('\"\'“”‘’ ')
+    if not new_title:
+        return None
+    _audit('direct_todo_id_title_lookup', todo_id=todo_id, new_title=new_title)
+    return _stage_update({'todo_id': todo_id, 'changes': {'title': new_title}}, ctx)
+
+def _continue_title_edit(raw, ctx):
+    """Continue an explicit-ID title rename without asking Ollama to rediscover the ID."""
+    draft = ctx.title_edit_draft
+    if not draft:
+        return None
+    if raw.strip().lower() in NO_WORDS or re.fullmatch(r'\s*취소(?:해줘)?\s*', raw):
+        ctx.title_edit_draft = None
+        return _reply(ctx, 'cancelled', '이름 변경을 취소했어. DB는 그대로야.')
+    # A fresh, clearly unrelated command supersedes the unanswered question.
+    if re.search(r'TODO\s*ID|목록|리스트|보여|조회|삭제|등록|추가|일정', raw, re.I):
+        ctx.title_edit_draft = None
+        return None
+    title = re.sub(r'\s*(?:으로|로)\s*(?:바꿔|변경|수정)(?:줘|주세요)?\s*$', '', raw).strip()
+    title = title.strip('\"\'“”‘’ ')
+    if not title or len(title) > 200 or '\n' in title:
+        return _reply(ctx, 'needs_information', '변경할 새 제목을 한 줄로 알려줘.')
+    todo_id = draft['todo_id']
+    _todo(todo_id)  # Revalidate the stored ID against the real DB.
+    ctx.last_todo_ids = [todo_id]
+    ctx.last_todo_id = todo_id
+    ctx.selected_todo_id = todo_id
+    result = _stage_update({'todo_id': todo_id, 'changes': {'title': title}}, ctx)
+    ctx.title_edit_draft = None
+    return result
+
+
+def _is_todo_list_request(raw):
+    return bool(re.search(r'(?:TODO|투두|할\s*일)\s*(?:전체\s*)?(?:목록|리스트)', raw, re.I)
+                and re.search(r'보여|조회|알려|확인|출력', raw))
+
+
+def _ordinal_delete_number(raw):
+    m = re.fullmatch(
+        r'\s*(?:(?:방금|직전)(?:\s*(?:목록|리스트)(?:의|에서)?)?\s*|그\s*중\s*)?'
+        r'(\d+)\s*번\s*(?:(?:TODO|할\s*일|일정)\s*)?(?:을|를)?\s*'
+        r'(?:삭제|지워|지우)(?:해|해줘|줘|주세요|고\s*싶어)?\s*[.!]?\s*',
+        raw, re.I)
+    return int(m.group(1)) if m else None
+
+
+def _direct_todo_list(raw, ctx):
+    """Show a DB-backed, stable list and remember its displayed ordinal mapping."""
+    if not _is_todo_list_request(raw):
+        return None
+    rows = db.execute('SELECT id, title FROM todo WHERE canceled=0 ORDER BY id ASC').fetchall()
+    ctx.last_displayed_todo_ids = [row['id'] for row in rows]
+    ctx.last_response_kind = 'todo_list'
+    ctx.last_todo_ids = list(ctx.last_displayed_todo_ids)
+    ctx.selected_todo_id = None
+    if not rows:
+        return _reply(ctx, 'answered', '등록된 TODO가 없어.')
+    lines = [f'TODO 목록 ({len(rows)}개):']
+    lines.extend(f"{i}. {row['title']} (TODO ID: {row['id']})" for i, row in enumerate(rows, 1))
+    return _reply(ctx, 'answered', '\n'.join(lines))
+
+
+def _direct_list_ordinal_delete(raw, ctx):
+    """Interpret '2번' as displayed list position, never silently as TODO ID."""
+    ordinal = _ordinal_delete_number(raw)
+    if ordinal is None:
+        return None
+    ids = ctx.last_displayed_todo_ids if ctx.last_response_kind == 'todo_list' else []
+    if not ids:
+        return _reply(ctx, 'needs_information',
+                      '어떤 목록의 번호인지 확인할 수 없어. TODO 목록을 먼저 보여달라고 해줘.')
+    if ordinal < 1 or ordinal > len(ids):
+        return _reply(ctx, 'needs_information',
+                      f'방금 보여준 목록에는 {len(ids)}개만 있어. 삭제할 번호를 다시 알려줘.')
+    todo_id = ids[ordinal - 1]
+    _todo(todo_id)
+    ctx.last_todo_ids = [todo_id]
+    ctx.last_todo_id = todo_id
+    ctx.selected_todo_id = todo_id
+    ctx.last_response_kind = None
+    ctx.last_displayed_todo_ids = []
+    return _stage_simple_todo('delete_todo', {'todo_id': todo_id}, ctx)
+
+
 def agent_turn_v26(raw,ctx,*,client=None):
     """사용자 발화 1회 처리. client는 통합 테스트용 Ollama 대체 함수."""
     client=client or ollama_chat_v26
@@ -791,6 +918,13 @@ def agent_turn_v26(raw,ctx,*,client=None):
                 return _show_calendar(ctx)
         except (AgentError,ValueError,TypeError) as exc:
             return _reply(ctx,'error',str(exc))
+    if ctx.title_edit_draft and not ctx.pending:
+        try:
+            continued = _continue_title_edit(user_text, ctx)
+            if continued is not None:
+                return continued
+        except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
+            return _reply(ctx, 'error', str(exc))
     if ctx.draft and not ctx.pending and ctx.draft.get('intent')=='create_todo':
         try:
             r=_user_range(user_text)
@@ -872,9 +1006,26 @@ def agent_turn_v26(raw,ctx,*,client=None):
         ctx.pending=None
         ctx.messages.append({'role':'system','content':'사용자가 기존 변경 제안의 조건을 수정했으므로 이전 승인 대기는 무효. '
                             '이전 제안: '+old+' 새 조건을 반영해 조회 후 변경 제안을 다시 만들어라.'})
+    # Safe deterministic read/selection path. Do not depend on model luck for list display.
+    if not ctx.pending:
+        try:
+            direct = _direct_todo_list(user_text, ctx)
+            if direct is not None:
+                return direct
+            direct = _direct_list_ordinal_delete(user_text, ctx)
+            if direct is not None:
+                return direct
+        except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
+            return _reply(ctx, 'error', str(exc))
+    if ctx.last_response_kind == 'todo_list' and not _is_todo_list_request(user_text):
+        ctx.last_response_kind = None
+        ctx.last_displayed_todo_ids = []
     # Safe deterministic edit path: look up the actual session before asking Ollama.
     if not ctx.pending:
         try:
+            direct = _direct_todo_id_edit(user_text, ctx)
+            if direct is not None:
+                return direct
             direct = _direct_bulk_reschedule(user_text, ctx)
             if direct is not None:
                 return direct
