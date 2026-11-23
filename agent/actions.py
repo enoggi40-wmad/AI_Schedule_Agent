@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from config import LOG_DIR
 from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now
 from services.legacy import dateparse, session_collision, session_rows, session_valid, timeparse
-from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _user_explicit_id)
+from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _user_explicit_id)
 
 @dataclass
 class AgentContextV26:
@@ -34,6 +34,7 @@ class AgentContextV26:
     last_displayed_todo_ids: list = field(default_factory=list)
     last_response_kind: str | None = None
     last_read_session: tuple | None = None
+    registration_question: dict | None = None
 
 
 def _change_summary(action, args, rows=None):
@@ -65,7 +66,12 @@ def _change_summary(action, args, rows=None):
                 f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
                 f"회당 {args['minutes']}분, 총 {len(args['dates'])}회")
     if action == 'create_todo':
-        when = f" / {args['date']} {args['time']} / {args['minutes']}분" if args.get('date') else ' / 시간 미정'
+        when = ' / 시간 미정'
+        if args.get('date'):
+            start = datetime.fromisoformat(f"{args['date']}T{args['time']}")
+            end = start + timedelta(minutes=args['minutes'])
+            end_label = end.strftime('%H:%M' if end.date() == start.date() else '%Y-%m-%d %H:%M')
+            when = f" / {args['date']} {args['time']}~{end_label} / {args['minutes']}분"
         return f"TODO 등록: {args['title']} ({args['domain']}){when}"
     if action == 'update_todo':
         old = db.execute('SELECT * FROM todo WHERE id=?',(args['todo_id'],)).fetchone()
@@ -76,6 +82,7 @@ def _change_summary(action, args, rows=None):
 
 def _stage(action, args, ctx, rows=None, snapshots=None):
     summary = _change_summary(action,args,rows)
+    ctx.registration_question = None
     ctx.pending = {'action':action,'args':args,'summary':summary,'snapshots':snapshots or {}}
     print('\nAI > 변경 제안: '+summary)
     print('AI > 승인하려면 "응", 취소하려면 "취소", 조건을 바꾸려면 자연어로 말해줘.')
@@ -334,6 +341,7 @@ def _user_evidence(raw):
 
 
 def _need_info(ctx, intent, fields, question):
+    ctx.registration_question = None
     ctx.draft = {'intent':intent,'fields':fields}
     ctx.draft_question = question
     print('AI > '+question)
@@ -349,6 +357,8 @@ def _resume_draft(raw, ctx):
         msg='등록을 취소했어. DB는 변경하지 않았어.'
         print('AI > '+msg)
         return {'status':'cancelled','message':msg}
+    if raw.lower().strip().rstrip('.!') in YES_WORDS:
+        return _need_info(ctx, 'create_todo', dict(ctx.draft['fields']), ctx.draft_question)
     evidence=_user_evidence(raw)
     fields=dict(ctx.draft['fields'])
     if evidence['invalid_time']:
@@ -458,6 +468,17 @@ def _schedule_title(raw, proposed=''):
     return title
 
 
+def _domain_in_text(raw):
+    match = re.search(r'(?<![\w])(?:' + '|'.join(map(re.escape, DOMAINS)) + r')(?![A-Za-z])', raw, re.I)
+    return next((domain for domain in DOMAINS if match and domain.casefold() == match[0].casefold()), None)
+
+
+def _registration_domain(title, fallback):
+    if re.search(r'수업|강의|과제|시험\s*(?:공부|준비)|(?:중간|기말)\s*고사', title):
+        return 'Class Study'
+    return fallback or 'Lifestyle'
+
+
 def _stage_create(a, ctx):
     """정보 부족 시 DB를 만지지 않고 질문. 모델이 만들어낸 날짜/시간/분은 폐기."""
     fields = dict(ctx.draft.get('fields', {})) if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
@@ -503,7 +524,15 @@ def _stage_create(a, ctx):
     fields['title'] = title
     if not title or len(title)>200:
         return _need_info(ctx, 'create_todo', fields, '어떤 할 일을 등록할까?')
-    domain = fields.get('domain') or 'Lifestyle'
+    domain_source = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', raw)
+    named_domain = _domain_in_text(domain_source)
+    explicitly_named = named_domain and (
+        re.search(r'분류|영역|카테고리', domain_source)
+        or re.search(re.escape(named_domain) + r'\s*(?:으)?로', domain_source, re.I))
+    if explicitly_named:
+        fields['domain'], fields['domain_selected'] = named_domain, True
+    domain = (fields.get('domain') if fields.get('domain_selected')
+              else _registration_domain(title, fields.get('domain')))
     if domain not in DOMAINS:
         raise AgentError('domain은 Class Study, Careers, Relationship, Lifestyle 중 하나야.')
     deadline = _date(fields.get('deadline'), required=False)
@@ -511,12 +540,18 @@ def _stage_create(a, ctx):
     d = _date(fields.get('date'), required=False)
     t = _time(fields.get('time'), required=False)
     todo_only = bool(re.search(r'시간\s*없이|시간\s*미정|할\s*일\s*로만|TODO\s*로만|일단\s*등록', raw, re.I))
+    scheduled_request = fields.get('scheduled_request') or bool(re.search(
+        r'일정\s*(?:을|를|에|으로)?\s*(?:추가|등록|넣어|만들|잡아)', raw))
+    fields['scheduled_request'] = scheduled_request
     if todo_only:
         if d and not deadline:
             deadline = d  # 날짜만 있는 TODO는 마감일로 보존
         d, t = '', ''
         fields['date'] = ''
         fields['time'] = ''
+    elif scheduled_request and not d and not t:
+        missing = '날짜와 시작 시각' + ('과 소요 시간' if not fields.get('minutes') else '')
+        return _need_info(ctx, 'create_todo', fields, f'{missing}을 알려줘.')
     elif d and not t:
         duration_question = ' 소요 시간도 알려줘. 예: 30분' if not fields.get('minutes') else ''
         if fields.get('ambiguous_hour'):
@@ -743,7 +778,9 @@ def _commit_pending(ctx):
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
                            (todo_id,a['date'],a['time'],a['minutes'],a['location'],int(a['fixed'])))
             ctx.last_todo_id=todo_id
-            result=f'TODO {todo_id}번을 등록했어.'
+            result=f"TODO {todo_id}번에 '{a['title']}' ({a['domain']})을 등록했어."
+            if a['date']:
+                result += f" {a['date']} {a['time']}부터 {a['minutes']}분이야."
         elif action=='update_todo':
             _todo(a['todo_id'])
             for key,value in a['changes'].items():

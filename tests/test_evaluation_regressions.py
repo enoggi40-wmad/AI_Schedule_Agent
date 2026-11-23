@@ -167,6 +167,71 @@ def main():
         assert result["status"] == "needs_information" and "유효하지 않은" in result["question"], result
         assert ctx.pending is None and snapshot(db) == initial
 
+    _, ctx, initial = start("E17")
+    request = f"{next_day} 오후 2시에 데이터베이스 수업 50분 일정 등록해줘"
+    wrongly_classified = lambda _: {"tool_calls": [{"function": {
+        "name": "create_todo", "arguments": {"title": "데이터베이스 수업", "domain": "Lifestyle"}}}]}
+    result = turn(request, ctx, wrongly_classified)
+    assert result["status"] == "awaiting_user_approval" and "14:00~14:50" in ctx.pending["summary"], result
+    assert ctx.pending["args"]["domain"] == "Class Study"
+    assert turn("Lifestyle로 변경해줘", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["domain"] == "Lifestyle"
+    result = turn("Lifestyle 맞아?", ctx)
+    assert result["status"] == "needs_information" and "Class Study" in result["message"]
+    result = turn("응", ctx)
+    assert result["status"] == "awaiting_user_approval" and ctx.pending["args"]["domain"] == "Class Study"
+    assert snapshot(db) == initial
+    assert turn("시작 시각만 16:20으로 바꿔줘", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["time"] == "16:20" and ctx.pending["args"]["minutes"] == 50
+    assert ctx.pending["args"]["date"] == next_day and ctx.pending["args"]["domain"] == "Class Study"
+    assert turn("Class Study로 변경해줘", ctx)["status"] == "awaiting_user_approval"
+    assert snapshot(db) == initial
+    result = turn("응", ctx)
+    assert result["status"] == "committed" and "데이터베이스 수업" in result["message"]
+    assert verify_database(initial, snapshot(db), dict(
+        kind="create", title="데이터베이스 수업", date=next_day, time="16:20", minutes=50))
+    assert db.execute("SELECT domain FROM todo WHERE title='데이터베이스 수업'").fetchone()[0] == "Class Study"
+    assert turn("캘린더 보여줘", ctx)["status"] == "calendar_ready"
+
+    _, ctx, initial = start("E17")
+    draft_request = "자료구조 강의를 일정에 넣어줘"
+    assert turn(draft_request, ctx, fallback)["status"] == "needs_information"
+    assert ctx.pending is None
+    assert turn("Careers로 바꿔줘", ctx)["status"] == "needs_information"
+    previous_draft = ctx.draft
+    raw_tool = '{"name":"create_todo","arguments":{"domain":"Lifestyle"}}'
+    for model_reply in ({"content": raw_tool}, {"tool_calls": [{"function": {
+            "name": "create_todo", "arguments": "{oops"}}]}):
+        result = turn("조건을 다시 확인해줘", ctx, lambda _: model_reply)
+        assert result["status"] == "needs_information" and raw_tool not in result["message"]
+        assert ctx.draft == previous_draft and ctx.pending is None and snapshot(db) == initial
+    assert turn("응", ctx)["status"] == "needs_information" and ctx.pending is None
+    assert turn(next_day, ctx)["status"] == "needs_information"
+    assert turn("오전 9시", ctx)["status"] == "needs_information"
+    assert turn("40분", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["domain"] == "Careers" and ctx.pending["args"]["time"] == "09:00"
+    assert turn("취소", ctx)["status"] == "cancelled"
+    assert ctx.pending is None and snapshot(db) == initial
+
+    case, ctx, initial = start("E59")
+    assert case_turn(case, 0, ctx)["status"] == "awaiting_user_approval"
+    previous_pending = ctx.pending
+    invalid_call = {"tool_calls": [None]}
+    result = turn("제안 조건을 다시 확인해줘", ctx, lambda _: invalid_call)
+    assert result["status"] == "needs_information" and ctx.pending == previous_pending
+    assert snapshot(db) == initial
+    assert turn("취소", ctx)["status"] == "cancelled" and snapshot(db) == initial
+
+    for key, model_reply in (("E23", {"tool_calls": [{"function": {
+            "name": "create_todo", "arguments": "{oops"}}]}),
+            ("E93", {"content": '{"name":"delete_todo","arguments":{"todo_id":1}}'})):
+        case, ctx, initial = start(key)
+        result = case_turn(case, 0, ctx, lambda _: model_reply)
+        assert grade_turn(key, case["turns"][0]["expect"], result["status"], ctx.pending or {}, "") == "PASS"
+        assert snapshot(db) == initial
+        assert turn("응", ctx)["status"] == "committed"
+        assert verify_database(initial, snapshot(db), case["expected_db"])
+
     print("PASS: evaluation regressions, exact DB changes, and approval safety")
 
 

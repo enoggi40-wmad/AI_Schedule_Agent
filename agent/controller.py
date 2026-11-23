@@ -11,7 +11,7 @@ from database.connection import db, DB_LOCK, MODEL, OLLAMA_URL, korea_now
 from services.legacy import session_collision, session_valid
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
-from agent.actions import _schedule_title
+from agent.actions import _domain_in_text, _registration_domain, _schedule_title
 from agent.readers import _date, _snapshot
 def _str(description):
     return {'type':'string','description':description}
@@ -136,9 +136,13 @@ def ollama_chat_v26(messages):
         raise AgentError('Ollama 응답 형식이 잘못됐어.')
     return result['message']
 def _tool_args(call):
-    fn=call.get('function') or {}
+    if not isinstance(call, dict) or not isinstance(call.get('function'), dict):
+        raise AgentError('도구 호출 형식이 올바르지 않아.')
+    fn=call['function']
     name=fn.get('name')
-    arguments=fn.get('arguments') or {}
+    if not isinstance(name, str) or name not in TOOL_FUNCTIONS:
+        raise AgentError('지원하지 않는 도구 요청이야.')
+    arguments=fn.get('arguments', {})
     if isinstance(arguments,str):
         try:
             arguments=json.loads(arguments)
@@ -594,8 +598,8 @@ def _model_answer(content):
         s=re.sub(r'(?s)^.*?</think>','',s,flags=re.I)
         s=re.sub(r'(?s)<think>.*$','',s,flags=re.I)
     s=s.strip()
-    if re.match(r'^\{\s*"name"\s*:', s) and '"arguments"' in s:
-        return '모델이 도구 호출을 텍스트로 출력했어. 실제 일정은 수정되지 않았어. 변경할 일정과 시간을 다시 알려줘.'
+    if _looks_like_tool_text(s):
+        return ''
     if re.match(r'(?i)^(okay,? let.s see|the user says|first,? i need|wait,? the|i need to figure|let me think|translating that)',s):
         return ''
     if len(s)>1800 and re.search(r'(?i)tool calls|the user|function call|previous context',s):
@@ -603,6 +607,78 @@ def _model_answer(content):
     if re.search(r'(?i)\b(?:tool_calls|search_todos|create_session|create_todo|function call)\b',s) and not re.search(r'[가-힣]',s):
         return ''
     return s
+
+
+def _looks_like_tool_text(text):
+    return bool(re.search(r'(?i)<\/?(?:tool_call|function)(?:\s|>|=)|\b(?:functions|tools)\.\w+\s*\(|'
+                          r'["\'](?:tool_calls|function_call|arguments)["\']\s*:|'
+                          r'\b[a-z]+_[a-z_]+\s*\(', str(text or '')))
+
+
+def _revise_registration(ctx, fields, changes):
+    previous = ctx.draft, ctx.pending, ctx.registration_question
+    ctx.draft = {'intent': 'create_todo', 'fields': fields | changes}
+    ctx.pending = None
+    ctx.registration_question = None
+    try:
+        return _stage_create(ctx.draft['fields'], ctx)
+    except (AgentError, ValueError, TypeError, sqlite3.Error):
+        ctx.draft, ctx.pending, ctx.registration_question = previous
+        raise
+
+
+def _registration_turn(raw, ctx, evidence):
+    pending = ctx.pending if ctx.pending and ctx.pending['action'] == 'create_todo' else None
+    draft = ctx.draft if ctx.draft and ctx.draft['intent'] == 'create_todo' else None
+    if not (pending or draft):
+        return None
+    fields = dict(pending['args'] if pending else draft['fields'])
+    if pending:
+        fields['domain_selected'] = True
+    current_domain = fields.get('domain') if fields.get('domain_selected') else _registration_domain(
+        fields.get('title', ''), fields.get('domain'))
+    norm = raw.lower().strip().rstrip('.!')
+    waiting = ctx.registration_question
+    if waiting is not None and norm in YES_WORDS:
+        changes = {'domain': waiting['domain'], 'domain_selected': True} if waiting['kind'] == 'confirm_domain' else {}
+        return _revise_registration(ctx, fields, changes)
+    if waiting is not None and norm in NO_WORDS - {'취소', '중단', '그만'}:
+        return _revise_registration(ctx, fields, {})
+    if norm in NO_WORDS or norm in YES_WORDS:
+        return None
+    domain = _domain_in_text(raw)
+    is_question = re.search(r'맞(?:아|나요|습니까)|어울려|맞는\s*분류|어떤\s*(?:분류|영역)|분류가\s*뭐', raw)
+    if is_question and (domain or re.search(r'분류|영역|카테고리', raw)):
+        recommendation = _registration_domain(fields.get('title', ''), current_domain)
+        ctx.registration_question = {'kind': 'confirm_domain', 'domain': recommendation}
+        return _reply(ctx, 'needs_information',
+                      f"현재 분류는 {current_domain}야. "
+                      f"{recommendation}{'로 유지' if recommendation == current_domain else '로 변경'}할까? "
+                      "이 답변으로 일정이 저장되지는 않아.")
+    if domain and (raw.casefold() == domain.casefold() or re.search(
+                    r'분류|영역|카테고리|(?:으)?로\s*(?:변경|수정|바꿔|해\s*줘|지정)', raw)):
+        return _revise_registration(ctx, fields, {'domain': domain, 'domain_selected': True})
+    if not pending:
+        return None
+    rename = re.fullmatch(
+        r'(?:아니\s*[,，]?\s*)?제목(?:은|을)?\s*["“\'‘]([^"”\'’]+)["”\'’]\s*(?:으)?로\s*해줘', raw.rstrip('.!'))
+    if rename:
+        return _revise_registration(ctx, fields, {'title': rename.group(1)})
+    if re.search(r'변경|수정|바꿔|옮겨|(?:으)?로\s*해\s*줘', raw) and not re.search(r'등록|삭제', raw):
+        if evidence['invalid_time'] or evidence['ambiguous_hour']:
+            ctx.registration_question = {'kind': 'review_revision'}
+            return _reply(ctx, 'needs_information', '새 시작 시각을 00:00~23:59 형식으로 알려줘. 기존 제안은 보관했어.')
+        changes = {key: evidence[source] for key, source in (
+            ('date', 'date_value'), ('time', 'time_value'), ('minutes', 'minutes_value')
+        ) if evidence[source] is not None and evidence[source] != ''}
+        if changes:
+            return _revise_registration(ctx, fields, changes)
+    if re.search(r'^(?:아니(?:요)?\s*[,，]?\s*)?취소|승인\s*안\s*할게', norm):
+        return None
+    ctx.registration_question = {'kind': 'review_revision'}
+    return _reply(ctx, 'needs_information',
+                  '기존 등록 제안은 보관했어. 바꿀 제목, 분류, 날짜, 시작 시각 또는 소요 시간을 알려줘. '
+                  '기존 제안을 다시 보려면 “응”이라고 말해줘.')
 def _no_tool_fallback(raw,ctx):
     if re.search(r'캘린더|달력',raw) and re.search(r'보여|열어',raw):
         return _show_calendar(ctx)
@@ -613,13 +689,11 @@ def _no_tool_fallback(raw,ctx):
         if not title:
             return _reply(ctx,'needs_information','어떤 일정을 추가할까?')
         evidence=_user_evidence(raw)
-        fields={'title':title}
+        fields={'title':title,'scheduled_request':True}
         if evidence['date_value']: fields['date']=evidence['date_value']
         if evidence['time_value']: fields['time']=evidence['time_value']
         if evidence['ambiguous_hour']: fields['ambiguous_hour']=evidence['ambiguous_hour']
         if evidence['minutes_value']: fields['minutes']=evidence['minutes_value']
-        if not evidence['date_value'] and not evidence['invalid_time']:
-            return _need_info(ctx, 'create_todo', fields, '어느 날짜에 할까?')
         return _stage_create(fields,ctx)
     return None
 def _stage_bulk_or_ask_conflict(d, ctx):
@@ -1014,6 +1088,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
     if not user_text:
         return None
     previous_read, ctx.last_read_session = ctx.last_read_session, None
+    previous_pending = None
     ctx.last_user_text = user_text
     ctx.messages.append({'role':'user','content':user_text})
     _audit('user_input', text=user_text)
@@ -1029,8 +1104,15 @@ def agent_turn_v26(raw,ctx,*,client=None):
         ctx.calendar_draft=None
         ctx.draft=None
         ctx.pending=None
+        ctx.registration_question=None
         _audit('cancel_then_calendar')
         return _show_calendar(ctx)
+    try:
+        registration = _registration_turn(user_text, ctx, evidence)
+        if registration is not None:
+            return registration
+    except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
+        return _reply(ctx, 'error', str(exc))
     if ctx.calendar_draft:
         try:
             return _calendar_missing_turn(user_text,ctx)
@@ -1115,19 +1197,13 @@ def agent_turn_v26(raw,ctx,*,client=None):
         if norm in NO_WORDS or re.fullmatch(
                 r'(?:아니(?:요)?\s*[,，]?\s*|그거\s*)?(?:취소해(?:줘)?|취소|삭제하지\s*마|승인\s*안\s*할게\s*[.,]?\s*취소해(?:줘)?)', norm):
             ctx.pending=None
+            ctx.registration_question=None
             if ctx.repeat_draft and ctx.repeat_draft.get('waiting_conflict_move'):
                 ctx.repeat_draft.pop('waiting_conflict_move', None)
             _audit('cancel')
             print('AI > 변경을 취소했어. DB는 그대로야.')
             ctx.messages.append({'role':'assistant','content':'변경 취소, DB 변경 없음.'})
             return {'status':'cancelled','message':'변경을 취소했어. DB는 그대로야.'}
-        if ctx.pending['action'] == 'create_todo':
-            rename = re.fullmatch(r'(?:아니\s*[,，]?\s*)?제목(?:은|을)?\s*["“\'‘]([^"”\'’]+)["”\'’]\s*(?:으)?로\s*해줘', user_text.rstrip('.!'))
-            if rename:
-                fields = ctx.pending['args'] | {'title': rename.group(1)}
-                ctx.pending = None
-                ctx.draft = {'intent': 'create_todo', 'fields': fields}
-                return _stage_create(fields, ctx)
         # 삭제 제안의 '운동은 남겨줘'는 이전 날짜 범위를 코드에서 보존한다.
         keep_match = re.search(r'([^\s,]+?)(?:은|는)\s*(?:남겨줘|제외해줘|빼줘)', user_text)
         if ctx.pending['action']=='delete_sessions_by_ids' and keep_match:
@@ -1146,6 +1222,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
                     return {'status':'error','message':str(exc)}
         # 조건을 바꾸면 기존 승인을 무효화한다. 오래된 제안을 '응'으로 실행하는 사고 방지.
         old=ctx.pending['summary']
+        previous_pending = ctx.pending
         ctx.pending=None
         ctx.messages.append({'role':'system','content':'사용자가 기존 변경 제안의 조건을 수정했으므로 이전 승인 대기는 무효. '
                             '이전 제안: '+old+' 새 조건을 반영해 조회 후 변경 제안을 다시 만들어라.'})
@@ -1196,18 +1273,43 @@ def agent_turn_v26(raw,ctx,*,client=None):
         while ctx.messages and ctx.messages[0]['role']=='tool':
             ctx.messages.pop(0)
     errors_in_turn = 0
+    def tool_retry():
+        if previous_pending is not None:
+            ctx.pending = previous_pending
+            return _reply(ctx, 'needs_information',
+                          '변경 요청을 처리하지 못했어. 기존 제안은 보관했어. '
+                          '바꿀 조건을 다시 말하거나 기존 제안대로 저장하려면 승인해 줘.')
+        # Recover a complete registration from the user's words alone. A malformed
+        # model call cannot supply fields or authorize a write.
+        if not ctx.draft and not ctx.pending and evidence['date_value'] and evidence['time_value'] and evidence['minutes_value']:
+            title = _schedule_title(user_text)
+            if title:
+                try:
+                    return _stage_create({'title': title}, ctx)
+                except (AgentError, ValueError, TypeError):
+                    pass
+        return _reply(ctx, 'needs_information', '요청을 처리하지 못했어. 바꾸려는 항목을 다시 말해 줄래?')
+
     for _ in range(MAX_TOOL_ROUNDS):
         messages=[{'role':'system','content':_system_prompt(ctx)}]+ctx.messages
         try:
             msg=client(messages)
-        except AgentError as exc:
-            print('AI > '+str(exc))
-            return {'status':'error','message':str(exc)}
-        calls=msg.get('tool_calls') or []
+        except AgentError:
+            return tool_retry()
+        if not isinstance(msg, dict):
+            return tool_retry()
+        calls=msg.get('tool_calls')
+        if calls is None:
+            calls = []
         if not isinstance(calls,list):
-            print('AI > 모델의 도구 호출 응답 형식이 잘못됐어.')
-            return {'status':'error','message':'invalid tool_calls'}
+            return tool_retry()
+        try:
+            parsed_calls = [_tool_args(call) for call in calls]
+        except AgentError:
+            return tool_retry()
         if not calls:
+            if _looks_like_tool_text(msg.get('content')):
+                return tool_retry()
             # 일정 변경 요청은 실제 DB 변경 제안 없이 모델 설명으로 대체할 수 없다.
             if re.search(r'수정|변경|바꿔|옮겨|미뤄|이동', user_text) and re.search(r'시작|시간|\d{1,2}:\d{2}|\d{1,2}시', user_text):
                 return _reply(ctx, 'needs_information',
@@ -1228,9 +1330,8 @@ def agent_turn_v26(raw,ctx,*,client=None):
         # 도구 호출을 대화 기록에 보존해야 후속 Tool Calling이 맥락을 유지한다.
         ctx.messages.append({'role':'assistant','content':str(msg.get('content') or ''),'tool_calls':calls})
         staged=False
-        for call_index,call in enumerate(calls):
+        for call_index,(call, (name, args)) in enumerate(zip(calls, parsed_calls)):
             try:
-                name,args=_tool_args(call)
                 _audit('tool_call', name=name, arguments=args)
                 result=_tool_dispatch(name,args,ctx)
             except (AgentError,KeyError,ValueError,TypeError,sqlite3.Error) as exc:
