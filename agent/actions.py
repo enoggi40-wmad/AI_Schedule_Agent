@@ -279,12 +279,12 @@ def _user_evidence(raw):
     raw = str(raw or '')
     raw = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', raw)
     date_mentioned = bool(re.search(r'오늘|내일|모레|이번\s*주|다음\s*주|[월화수목금토일]요일|\d{1,4}\s*[-/.년]\s*\d{1,2}|\d{1,2}월',raw))
-    clock = r'(?<!\d)\d+\s*:\s*\d+(?!\d)'
+    clock = r'(?<![\d:])\d+(?:\s*:\s*\d+)+(?![\d:])'
     invalid_time = any(not timeparse(re.sub(r'\s+', '', token)) for token in re.findall(clock, raw))
     tm = re.search(
-        r'(?<!\d)\d+\s*:\s*\d+(?!\d)|정오|자정|'
+        clock + r'|정오|자정|'
         r'(?<!\d)(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
-        r'\d{1,2}\s*시(?!간)(?:\s*(?:\d{1,2}\s*분|반))?', raw)
+        r'\d+\s*시(?!간)(?:\s*(?:\d+\s*분|반))?', raw)
     # 시간 표현과 소요 시간(2시간)을 혼동하지 않는다.
     time_value = ''
     ambiguous_hour = None
@@ -311,16 +311,25 @@ def _user_evidence(raw):
         hours = int(hrs.group(1)) if hrs else (1 if re.search(r'한\s*시간',phrase) else (2 if re.search(r'두\s*시간',phrase) else 0))
         mins=re.search(r'(\d+)\s*분',phrase)
         duration=hours*60+(int(mins.group(1)) if mins else (30 if '반' in phrase else 0))
-    date_value=''
-    if date_mentioned:
-        iso = re.search(r'\d{4}-\d{1,2}-\d{1,2}',raw)
-        md = re.search(r'(?:(?:\d{4})년\s*)?\d{1,2}월\s*\d{1,2}일',raw)
-        if iso or md:
-            try: date_value = _date((iso or md).group())
-            except AgentError: pass
-        else:
-            date_value=dateparse(raw)
-    return {'date':date_mentioned,'time':bool(tm),'minutes':bool(dm),'invalid_time':invalid_time,
+    # Capture complete numeric tokens, including malformed ones, before normalizing.
+    tokens = re.finditer(
+        r'(?<!\d)(?:\d{4}(?:[./-]\d+){2,}|(?:(?:\d{4})년\s*)?\d+월\s*\d+일)(?!\d)', raw)
+    parsed_dates = []
+    invalid_date = ''
+    for token in tokens:
+        value = token.group()
+        if re.fullmatch(r'\d{4}([./-])\d+\1\d+', value):
+            value = re.sub(r'[./]', '-', value)
+        try:
+            if not re.fullmatch(r'\d{4}-\d{1,2}-\d{1,2}|(?:(?:\d{4})년\s*)?\d{1,2}월\s*\d{1,2}일', value):
+                raise AgentError('잘못된 날짜 형식')
+            parsed_dates.append(_date(value))
+        except AgentError:
+            invalid_date = token.group()
+            break
+    date_value = '' if invalid_date else parsed_dates[0] if parsed_dates else dateparse(raw) if date_mentioned else ''
+    return {'date':date_mentioned or bool(parsed_dates) or bool(invalid_date),
+            'time':bool(tm),'minutes':bool(dm),'invalid_time':invalid_time,'invalid_date':invalid_date,
             'date_value':date_value,'time_value':time_value,'minutes_value':duration,'ambiguous_hour':ambiguous_hour}
 
 
@@ -382,7 +391,7 @@ def _audit(kind, **data):
 
 
 _SCHEDULE_CREATE_SUFFIX = re.compile(
-    r'\s*일정\s*(?:을|를)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
+    r'\s*일정\s*(?:을|를|에)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
     r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|래)?[.!?\s]*$'
 )
 _TIMED_CREATE_SUFFIX = re.compile(
@@ -454,6 +463,8 @@ def _stage_create(a, ctx):
     fields = dict(ctx.draft.get('fields', {})) if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
     raw = ctx.last_user_text
     evidence = _user_evidence(raw)
+    if evidence['invalid_date']:
+        raise AgentError(f"존재하지 않거나 형식이 잘못된 날짜야: {evidence['invalid_date']}. 올바른 날짜를 알려줘.")
     for key, value in a.items():
         if value is not None and value != '':
             fields[key] = value
@@ -507,11 +518,15 @@ def _stage_create(a, ctx):
         fields['date'] = ''
         fields['time'] = ''
     elif d and not t:
+        duration_question = ' 소요 시간도 알려줘. 예: 30분' if not fields.get('minutes') else ''
         if fields.get('ambiguous_hour'):
-            return _need_info(ctx, 'create_todo', fields, f"{fields['ambiguous_hour']}시는 오전이야, 오후야?")
-        return _need_info(ctx, 'create_todo', fields, '몇 시에 시작할까? 시간 없이 할 일로만 등록하려면 "시간 없이 등록"이라고 말해줘.')
+            question = f"{fields['ambiguous_hour']}시는 오전이야, 오후야?"
+        else:
+            question = '몇 시에 시작할까?'
+        return _need_info(ctx, 'create_todo', fields, question + duration_question)
     elif t and not d:
-        return _need_info(ctx, 'create_todo', fields, '어느 날짜에 할까?')
+        duration_question = ' 소요 시간도 알려줘. 예: 30분' if not fields.get('minutes') else ''
+        return _need_info(ctx, 'create_todo', fields, '어느 날짜에 할까?' + duration_question)
     if d and t and not fields.get('minutes'):
         return _need_info(ctx, 'create_todo', fields, '얼마나 할 예정이야? 예: 1시간, 30분')
     minutes = _int(fields['minutes'], '소요 시간', 1, 1440) if fields.get('minutes') else 0

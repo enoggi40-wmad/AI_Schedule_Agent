@@ -120,6 +120,53 @@ def main():
         case, ctx, initial = start(key)
         assert expected in case_turn(case, 0, ctx)["message"] and snapshot(db) == initial
 
+    for key, status, required, excluded in (
+        ("E27", "answered", ("10:00",), ("등록",)),
+        ("E31", "answered", ("졸업작품 제작",), ("운동", "데이터베이스 과제", "21:00")),
+        ("E36", "answered", ("데이터베이스 과제", "10:00~11:30"), ("운동", "졸업작품 제작")),
+        ("E74", "needs_information", ("몇 시", "소요 시간"), ()),
+        ("E75", "needs_information", ("날짜", "회차 ID"), ("등록",)),
+        ("E76", "needs_information", ("TODO ID 22", "어떤 항목", "어떤 값"), ("반영", "등록")),
+        ("E95", "error", ("존재하지 않", cases["E95"]["turns"][0]["input"].split()[0]), ()),
+    ):
+        case, ctx, initial = start(key)
+        result = case_turn(case, 0, ctx)
+        answer = result.get("message") or result.get("question", "")
+        assert result["status"] == status, (key, result)
+        assert all(word in answer for word in required), (key, result)
+        assert not any(word in answer for word in excluded), (key, result)
+        if key == "E31":
+            assert answer == "졸업작품 제작", answer
+        assert ctx.pending is None and snapshot(db) == initial
+
+    _, ctx, initial = start("E74")
+    assert turn(f"{next_day} '서점 방문'을 일정에 넣어줘. 시간은 아직 미정이야", ctx)["status"] == "needs_information"
+    assert "30분" in turn("오후 2시", ctx)["question"]
+    assert turn("45분", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["title"] == "서점 방문" and snapshot(db) == initial
+    assert turn("응", ctx)["status"] == "committed"
+    assert verify_database(initial, snapshot(db), dict(
+        kind="create", title="서점 방문", date=next_day, time="14:00", minutes=45))
+
+    _, ctx, initial = start("E31")
+    assert turn(f"{day} 15:00에 시작하는 회차의 이름만 보여주세요", ctx)["message"] == "운동"
+    afternoon = turn(f"{day} 오후에 시작하는 회차만 알려줘", ctx)["message"]
+    assert "15:00~16:00" in afternoon and "18:00~20:00" in afternoon
+    assert "데이터베이스 과제" not in afternoon and snapshot(db) == initial
+    read = turn(f"{day} 운동은 몇 시에 시작하나요?", ctx)
+    assert read["status"] == "answered" and "15:00" in read["message"] and ctx.pending is None
+
+    for invalid in ("2026-02-300", "2026/02/30", "2026년 4월 31일", "2026-12-08-99"):
+        _, ctx, initial = start("E95")
+        result = turn(f"{invalid} 오전 9시에 산책 20분 등록해줘", ctx)
+        assert result["status"] == "error" and invalid in result["message"], result
+        assert ctx.pending is None and snapshot(db) == initial
+    for invalid in ("125:00", "09:00:30", "오전 120시"):
+        _, ctx, initial = start("E96")
+        result = turn(f"{next_day} {invalid}에 독서 30분 일정 추가해줘", ctx, fallback)
+        assert result["status"] == "needs_information" and "유효하지 않은" in result["question"], result
+        assert ctx.pending is None and snapshot(db) == initial
+
     print("PASS: evaluation regressions, exact DB changes, and approval safety")
 
 

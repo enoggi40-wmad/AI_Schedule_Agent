@@ -794,6 +794,11 @@ def _direct_todo_id_edit(raw, ctx):
     is_title_edit = bool(re.search(r'이름|제목', raw) and
                          re.search(r'변경|수정|바꾸|바꿔|고치|고쳐', raw))
     if not (is_delete or is_title_edit or state_action):
+        if (re.search(r'수정|변경|바꾸|고치', raw)
+                and not re.search(r'날짜|시간|시각|마감|기한|소요|내용|분류|분야|장소|진행|상태|프로젝트', raw)):
+            row = _todo(match.group(1))
+            return _reply(ctx, 'needs_information',
+                          f"TODO ID {row['id']} '{row['title']}'의 어떤 항목을 어떤 값으로 수정할까?")
         return None
 
     todo_id = int(match.group(1))
@@ -922,15 +927,44 @@ def _direct_todo_read(raw, ctx):
     return None
 
 
-def _direct_session_start(raw, ctx):
-    match = re.fullmatch(
-        r'(\d{4}-\d{1,2}-\d{1,2})\s+(.+?)\s+(?:일정\s+)?'
-        r'시작\s*(?:시간|시각)(?:은|을)?\s*(?:알려\s*줘|알려\s*주세요|언제야)[?.!]?', raw)
-    if not match:
+def _direct_session_read(raw, ctx):
+    day_prefix = re.match(r'^(\d{4}-\d{1,2}-\d{1,2}|오늘|내일|모레)(?:에)?\s+(.+)$', raw)
+    if not day_prefix:
         return None
-    day = _date(match.group(1))
-    title = match.group(2).strip('"“”\'‘’')
-    rows = [row for row in _session_query(day, day) if row['title'] == title]
+    day_text, request = day_prefix.groups()
+    match = re.fullmatch(
+        r'(.+?)\s+(?:일정\s+)?시작\s*(?:시간|시각)(?:은|을)?\s*'
+        r'(?:알려\s*줘|알려\s*주세요|언제야)[?.!]?', request)
+    if not match:
+        match = re.fullmatch(r'(.+?)(?:은|는)?\s+몇\s*시에\s*시작(?:해|하니|하나요)[?.!]?', request)
+    title_only = re.fullmatch(
+        r'(.+?)\s*에\s*시작하는\s*(?:일정|회차)(?:의)?\s*(?:제목|이름)만\s*(?:알려|보여)\s*(?:줘|주세요)[?.!]?',
+        request)
+    period = re.fullmatch(
+        r'(오전|오후)(?:에)?\s*(?:(?:잡힌|시작하는)\s*)?(?:일정|회차)만\s*(?:알려|보여)\s*(?:줘|주세요)[?.!]?',
+        request)
+    if not (match or title_only or period):
+        return None
+    day = _date(day_text)
+    rows = _session_query(day, day)
+    if title_only:
+        evidence = _user_evidence(title_only.group(1))
+        if evidence['invalid_time'] or not evidence['time_value']:
+            return _reply(ctx, 'needs_information', '조회할 시작 시각을 정확히 알려줘. 예: 18:00')
+        titles = [row['title'] for row in rows if row['start_time'] == evidence['time_value']]
+        return _reply(ctx, 'answered', '\n'.join(titles) or '그 시각에 시작하는 일정이 없어.')
+    if period:
+        morning = period.group(1) == '오전'
+        lines = []
+        for row in rows:
+            if (row['start_time'] < '12:00') == morning:
+                start = datetime.fromisoformat(f"{day}T{row['start_time']}")
+                end = start + timedelta(minutes=row['minutes'])
+                end_label = end.strftime('%H:%M' if start.date() == end.date() else '%Y-%m-%d %H:%M')
+                lines.append(f"{row['start_time']}~{end_label} {row['title']} ({row['minutes']}분)")
+        return _reply(ctx, 'answered', '\n'.join(lines) or f"{day} {period.group(1)}에 시작하는 일정이 없어.")
+    title = match.group(1).strip('"“”\'‘’')
+    rows = [row for row in rows if row['title'] == title]
     if len(rows) != 1:
         return _reply(ctx, 'needs_information', '해당 날짜에 일정을 하나로 특정할 수 없어. 제목이나 회차를 확인해 줘.')
     row = rows[0]
@@ -945,8 +979,12 @@ def _direct_named_delete(raw, ctx):
         return None
     if re.search(r'회차', raw):
         ev = _user_evidence(raw)
-        if not ev['date_value'] or _user_range(raw) or ev['invalid_time'] or ev['ambiguous_hour']:
+        if _user_range(raw) or re.search(r'회차\s*(?:ID\s*[:：]?)?\s*\d+', raw, re.I):
             return None
+        if not ev['date_value']:
+            return _reply(ctx, 'needs_information', '삭제할 수행 회차의 날짜나 회차 ID를 알려줘.')
+        if ev['invalid_time'] or ev['ambiguous_hour']:
+            return _reply(ctx, 'needs_information', '삭제 대상을 확인할 수 있도록 유효한 시작 시각이나 회차 ID를 알려줘.')
         rows = _session_query(ev['date_value'], ev['date_value'])
         matches = [row for row in rows if row['title'] in raw and
                    (not ev['time_value'] or row['start_time'] == ev['time_value'])]
@@ -954,7 +992,7 @@ def _direct_named_delete(raw, ctx):
             ctx.last_range = (ev['date_value'], ev['date_value'])
             ctx.last_session_ids = {matches[0]['id']}
             return _stage_delete_ids({'session_ids': [matches[0]['id']]}, ctx)
-        return None
+        return _reply(ctx, 'needs_information', '삭제할 수행 회차를 하나로 특정할 수 없어. 회차 ID를 알려줘.')
     if not re.search(r'TODO', raw, re.I) or re.search(r'\bID\b', raw, re.I):
         return None
     rows = db.execute('SELECT id, title, domain FROM todo WHERE canceled=0 ORDER BY id').fetchall()
@@ -979,6 +1017,10 @@ def agent_turn_v26(raw,ctx,*,client=None):
     ctx.last_user_text = user_text
     ctx.messages.append({'role':'user','content':user_text})
     _audit('user_input', text=user_text)
+    evidence = _user_evidence(user_text)
+    if evidence['invalid_date']:
+        return _reply(ctx, 'error',
+                      f"존재하지 않거나 형식이 잘못된 날짜야: {evidence['invalid_date']}. 올바른 날짜를 알려줘.")
     # A direct '취소. 달력 보여줘' cancels a draft/proposal, not an existing TODO.
     if re.match(r'^\s*취소\b',user_text) and re.search(r'캘린더|달력',user_text):
         if ctx.repeat_draft:
@@ -1119,7 +1161,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
             direct = _direct_todo_read(user_text, ctx)
             if direct is not None:
                 return direct
-            direct = _direct_session_start(user_text, ctx)
+            direct = _direct_session_read(user_text, ctx)
             if direct is not None:
                 return direct
         except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
@@ -1144,8 +1186,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
                 return direct
             if re.search(r'제목\s*[:：]|(?<=[.!?])\s+', user_text):
                 title = _schedule_title(user_text)
-                evidence = _user_evidence(user_text)
-                if title and evidence['date_value'] and evidence['time_value'] and evidence['minutes_value']:
+                if title and evidence['date_value']:
                     return _stage_create({'title': title}, ctx)
         except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
             return _reply(ctx, 'error', str(exc))
