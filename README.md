@@ -21,6 +21,8 @@
 - `prompts/`: 2단계에서 Markdown 프롬프트 분리 예정
 - `data/`: SQLite 및 생성된 캘린더/로그 (개인 데이터 미포함)
 
+- [개발 요약](Docs/DEVELOPMENT_LOG.md)에서 날짜별 주요 성과와 상세 기록을 확인할 수 있습니다. 문서 작성 규칙은 [AGENTS.md](AGENTS.md)에 있습니다.
+
 ## Windows 설치 및 실행
 
 1. 기존 v26.1 프로젝트와 `todo.db`를 먼저 별도 백업합니다.
