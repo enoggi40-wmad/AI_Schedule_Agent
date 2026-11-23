@@ -1,9 +1,11 @@
 """Deterministic regressions from the first 100-case evaluation."""
 from contextlib import redirect_stdout
+from datetime import timedelta
 import io
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "evaluation_pilot")]
@@ -231,6 +233,90 @@ def main():
         assert snapshot(db) == initial
         assert turn("응", ctx)["status"] == "committed"
         assert verify_database(initial, snapshot(db), case["expected_db"])
+
+    tomorrow = (now_korea().date() + timedelta(days=1)).isoformat()
+    intake = "내일 4시에 일정 추가해줘"
+    project_title = "졸업 프로젝트 제작"
+    for answers in ((project_title, "Careers"), ("Careers", project_title)):
+        _, ctx, initial = start("E17")
+        assert "어떤 할 일" in turn(intake, ctx)["question"]
+        assert ctx.draft["fields"]["date"] == tomorrow and ctx.draft["fields"]["time"] == "16:00"
+        for answer in answers:
+            result = turn(answer, ctx)
+            fields = ctx.draft["fields"]
+            assert fields["date"] == tomorrow and fields["time"] == "16:00"
+            assert (fields["title"] == answer if answer == project_title else fields["domain"] == answer)
+            assert ctx.repeat_draft is None and ctx.pending is None and snapshot(db) == initial
+        assert "얼마나" in result["question"]
+        result = turn("1시간", ctx)
+        assert result["status"] == "awaiting_user_approval" and "16:00~17:00" in result["summary"]
+        assert ctx.draft is None and ctx.pending["args"]["domain"] == "Careers" and snapshot(db) == initial
+        assert turn("응", ctx)["status"] == "committed"
+        assert verify_database(initial, snapshot(db), dict(
+            kind="create", title=project_title, date=tomorrow, time="16:00", minutes=60))
+
+    _, ctx, initial = start("E17")
+    assert turn("문헌 검토 일정 추가해줘", ctx, fallback)["status"] == "needs_information"
+    assert "몇 시" in turn(next_day, ctx)["question"]
+    assert "얼마나" in turn("오전 8시", ctx)["question"]
+    assert turn("20분", ctx)["status"] == "awaiting_user_approval"
+    assert {key: ctx.pending["args"][key] for key in ("title", "date", "time", "minutes")} == {
+        "title": "문헌 검토", "date": next_day, "time": "08:00", "minutes": 20,
+    }
+    assert snapshot(db) == initial
+
+    _, ctx, initial = start("E17")
+    assert turn("보고서 정리 일정 추가해줘", ctx, fallback)["status"] == "needs_information"
+    assert ctx.draft["fields"]["title"] == "보고서 정리"
+    assert turn(next_day, ctx)["status"] == "needs_information"
+    assert turn("Careers로 변경해줘", ctx)["status"] == "needs_information"
+    assert turn("오후 5시", ctx)["status"] == "needs_information"
+    previous_fields = dict(ctx.draft["fields"])
+    for text in ("등록해줘", "답답해. 왜 자꾸 다시 물어봐?", "조건 확인해줘"):
+        with patch("agent.actions._audit") as audit:
+            result = turn(text, ctx, lambda _: {"tool_calls": [{"function": {
+                "name": "create_todo", "arguments": "{"}}]})
+        assert result["status"] == "needs_information" and ctx.draft["fields"] == previous_fields
+        if text != "조건 확인해줘":
+            assert any(call.args[0] == "registration_collect_unchanged" for call in audit.call_args_list)
+        assert ctx.pending is None and snapshot(db) == initial
+    incorrect_fields = {"tool_calls": [{"function": {"name": "create_todo", "arguments": {
+        "title": "잘못된 제목", "domain": "Lifestyle", "date": day, "time": "22:00", "minutes": 1,
+    }}}]}
+    assert "얼마나" in turn("조건 확인해줘", ctx, lambda _: incorrect_fields)["question"]
+    assert ctx.draft["fields"] == previous_fields and ctx.pending is None and snapshot(db) == initial
+    assert turn("45분", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["domain"] == "Careers" and ctx.pending["args"]["time"] == "17:00"
+    assert ctx.pending["args"]["date"] == next_day and ctx.pending["args"]["title"] == "보고서 정리"
+
+    _, ctx, initial = start("E17")
+    assert turn(intake, ctx)["status"] == "needs_information"
+    original_fields = dict(ctx.draft["fields"])
+    for text in ("등록해줘", "짜증나. 왜 자꾸 물어봐?"):
+        assert turn(text, ctx)["status"] == "needs_information"
+        assert ctx.draft["fields"] == original_fields and ctx.pending is None
+    ctx.draft["fields"].pop("time")
+    ctx.draft["fields"]["ambiguous_hour"] = 4
+    ctx.repeat_draft = {"title": project_title, "needs_domain": True, "repeat_daily": False}
+    assert "얼마나" in turn("Careers", ctx)["question"]
+    assert ctx.repeat_draft is None and ctx.draft["fields"]["title"] == project_title
+    assert ctx.draft["fields"]["time"] == "16:00" and snapshot(db) == initial
+
+    from streamlit.testing.v1 import AppTest
+    _, _, initial = start("E17")
+    with patch("agent.controller.ollama_chat_v26", no_model):
+        app = AppTest.from_file(str(ROOT / "app.py")).run()
+        state = app.session_state["agent_ctx"]
+        for text in (intake, project_title, "Careers", "1시간"):
+            app.chat_input[0].set_value(text).run()
+            assert not app.exception and not app.error and snapshot(db) == initial
+            assert app.session_state["agent_ctx"] is state
+        assert state.pending["args"]["domain"] == "Careers"
+        assert state.pending["args"]["title"] == project_title and state.pending["args"]["date"] == tomorrow
+        app.chat_input[0].set_value("응").run()
+        assert not app.exception and not app.error
+        assert verify_database(initial, snapshot(db), dict(
+            kind="create", title=project_title, date=tomorrow, time="16:00", minutes=60))
 
     print("PASS: evaluation regressions, exact DB changes, and approval safety")
 

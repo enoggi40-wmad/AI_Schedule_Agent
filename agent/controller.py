@@ -679,6 +679,23 @@ def _registration_turn(raw, ctx, evidence):
     return _reply(ctx, 'needs_information',
                   '기존 등록 제안은 보관했어. 바꿀 제목, 분류, 날짜, 시작 시각 또는 소요 시간을 알려줘. '
                   '기존 제안을 다시 보려면 “응”이라고 말해줘.')
+
+
+def _recover_registration_draft(ctx):
+    """Recover session state left by the older named-work start path."""
+    if not ctx.draft or ctx.draft.get('intent') != 'create_todo' or not ctx.repeat_draft:
+        return
+    orphan = ctx.repeat_draft
+    fields = ctx.draft['fields']
+    if orphan.get('needs_domain') and not orphan.get('start_date') and not orphan.get('end_date'):
+        if not fields.get('title') and orphan.get('title'):
+            ctx.draft = {'intent': 'create_todo',
+                         'fields': fields | {'title': orphan['title'], 'ask_domain': True}}
+        ctx.repeat_draft = None
+        _audit('registration_draft_recovered', filled_fields=sorted(
+            key for key, value in ctx.draft['fields'].items() if value))
+
+
 def _no_tool_fallback(raw,ctx):
     if re.search(r'캘린더|달력',raw) and re.search(r'보여|열어',raw):
         return _show_calendar(ctx)
@@ -686,8 +703,6 @@ def _no_tool_fallback(raw,ctx):
     if title or (re.search(r'일정|운동|독서|과제|회의|공부',raw) and re.search(r'추가|등록|잡아|만들|할\s*거',raw)):
         # Schedule intent must not silently become an unscheduled TODO.
         title = title or _user_title(raw)
-        if not title:
-            return _reply(ctx,'needs_information','어떤 일정을 추가할까?')
         evidence=_user_evidence(raw)
         fields={'title':title,'scheduled_request':True}
         if evidence['date_value']: fields['date']=evidence['date_value']
@@ -1092,6 +1107,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
     ctx.last_user_text = user_text
     ctx.messages.append({'role':'user','content':user_text})
     _audit('user_input', text=user_text)
+    _recover_registration_draft(ctx)
     evidence = _user_evidence(user_text)
     if evidence['invalid_date']:
         return _reply(ctx, 'error',
@@ -1118,7 +1134,7 @@ def agent_turn_v26(raw,ctx,*,client=None):
             return _calendar_missing_turn(user_text,ctx)
         except (AgentError,ValueError,TypeError) as exc:
             return _reply(ctx,'error',str(exc))
-    if ctx.repeat_draft and not ctx.pending:
+    if ctx.repeat_draft and not ctx.pending and not ctx.draft:
         try:
             return _repeat_turn(user_text,ctx)
         except (AgentError,ValueError,TypeError) as exc:
@@ -1127,10 +1143,11 @@ def agent_turn_v26(raw,ctx,*,client=None):
         try:
             direct=_calendar_reflect(user_text,ctx)
             if direct is not None: return direct
-            direct=_start_repeat(user_text,ctx)
-            if direct is not None: return direct
-            direct = _start_named_work(user_text, ctx)
-            if direct is not None: return direct
+            if not ctx.draft:
+                direct=_start_repeat(user_text,ctx)
+                if direct is not None: return direct
+                direct = _start_named_work(user_text, ctx)
+                if direct is not None: return direct
             if re.search(r'캘린더|달력',user_text) and re.search(r'보여|열어',user_text) and not re.search(r'추가|등록|삭제|수정',user_text):
                 return _show_calendar(ctx)
         except (AgentError,ValueError,TypeError) as exc:
@@ -1261,6 +1278,11 @@ def agent_turn_v26(raw,ctx,*,client=None):
             direct = _direct_reschedule(user_text, ctx, previous_read)
             if direct is not None:
                 return direct
+            if (not ctx.draft and evidence['date_value']
+                    and re.search(r'일정\s*(?:을|를|에)?\s*(?:등록|추가|넣어|만들|잡아)', user_text)
+                    and not _schedule_title(user_text)
+                    and re.match(r'^(?:오늘|내일|모레|\d{4}-\d{1,2}-\d{1,2})\s+', user_text)):
+                return _stage_create({'scheduled_request': True}, ctx)
             if re.search(r'제목\s*[:：]|(?<=[.!?])\s+', user_text):
                 title = _schedule_title(user_text)
                 if title and evidence['date_value']:

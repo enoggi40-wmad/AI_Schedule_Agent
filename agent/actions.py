@@ -341,11 +341,20 @@ def _user_evidence(raw):
 
 
 def _need_info(ctx, intent, fields, question):
+    if (intent == 'create_todo' and ctx.draft == {'intent': intent, 'fields': fields}
+            and ctx.draft_question == question):
+        _audit('registration_collect_unchanged', question=question,
+               filled_fields=sorted(key for key, value in fields.items() if value))
     ctx.registration_question = None
     ctx.draft = {'intent':intent,'fields':fields}
     ctx.draft_question = question
     print('AI > '+question)
     return {'status':'needs_information','question':question,'draft':dict(fields)}
+
+
+def _not_a_registration_title(raw):
+    return bool(re.fullmatch(r'\s*(?:일정\s*)?(?:등록|추가|저장|진행|해)(?:\s*해)?\s*(?:줘|주세요|해줘)?[.!?\s]*', raw)
+                or re.search(r'왜\s*자꾸|또\s*물어|이미\s*말했|답답해|짜증\s*(?:나|난)|화가\s*나|그만\s*물어', raw))
 
 
 def _resume_draft(raw, ctx):
@@ -361,6 +370,8 @@ def _resume_draft(raw, ctx):
         return _need_info(ctx, 'create_todo', dict(ctx.draft['fields']), ctx.draft_question)
     evidence=_user_evidence(raw)
     fields=dict(ctx.draft['fields'])
+    if _not_a_registration_title(raw):
+        return _need_info(ctx, 'create_todo', fields, ctx.draft_question)
     if evidence['invalid_time']:
         return _stage_create(fields, ctx)
     if not fields.get('title') and not any(evidence[key] for key in ('date', 'time', 'minutes')):
@@ -481,37 +492,32 @@ def _registration_domain(title, fallback):
 
 def _stage_create(a, ctx):
     """정보 부족 시 DB를 만지지 않고 질문. 모델이 만들어낸 날짜/시간/분은 폐기."""
-    fields = dict(ctx.draft.get('fields', {})) if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
+    old_fields = ctx.draft['fields'] if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
+    fields = dict(old_fields)
     raw = ctx.last_user_text
     evidence = _user_evidence(raw)
     if evidence['invalid_date']:
         raise AgentError(f"존재하지 않거나 형식이 잘못된 날짜야: {evidence['invalid_date']}. 올바른 날짜를 알려줘.")
     for key, value in a.items():
-        if value is not None and value != '':
+        if key not in {'date', 'time', 'minutes'} and value is not None and value != '' and fields.get(key) in (None, ''):
             fields[key] = value
-    # 현재 입력과 이전 답변 어디에도 근거가 없는 날짜/시간/소요 시간은 저장 금지
-    if not evidence['date'] and not (ctx.draft and ctx.draft.get('fields', {}).get('date')):
-        fields.pop('date', None)
-    if not evidence['time'] and not (ctx.draft and ctx.draft.get('fields', {}).get('time')):
-        fields.pop('time', None)
-    if not evidence['minutes'] and not (ctx.draft and ctx.draft.get('fields', {}).get('minutes')):
-        fields.pop('minutes', None)
-    # 사용자의 명시적 숫자가 모델의 추측보다 우선한다
+    # Schedule coordinates come only from the user's turn or retained draft.
     if evidence['date_value']:
         fields['date'] = evidence['date_value']
     if evidence['time_value']:
         fields['time'] = evidence['time_value']
         fields.pop('ambiguous_hour', None)
-    elif evidence['ambiguous_hour'] and not (ctx.draft and ctx.draft.get('fields',{}).get('time')):
-        fields.pop('time',None)
+    elif evidence['ambiguous_hour'] and not old_fields.get('time'):
         fields['ambiguous_hour'] = evidence['ambiguous_hour']
-    if evidence['minutes_value']:
+    if evidence['minutes_value'] is not None:
         fields['minutes'] = evidence['minutes_value']
     if evidence['invalid_time']:
-        fields.pop('time', None)
+        if old_fields.get('time'):
+            fields['time'] = old_fields['time']
+        else:
+            fields.pop('time', None)
         return _need_info(ctx, 'create_todo', fields, '유효하지 않은 시작 시각이야. 00:00~23:59 사이로 알려줘.')
     # 마감일/장소/고정 여부도 사용자가 말하지 않았는데 모델이 생성한 값이면 버린다.
-    old_fields = ctx.draft.get('fields', {}) if ctx.draft else {}
     if not re.search(r'마감|기한|까지|데드라인', raw) and not old_fields.get('deadline'):
         fields.pop('deadline', None)
         fields.pop('deadline_time', None)
@@ -521,9 +527,9 @@ def _stage_create(a, ctx):
     if not re.search(r'고정|반드시|수업|회의', raw) and not old_fields.get('fixed'):
         fields['fixed'] = False
     title = _schedule_title(raw, str(fields.get('title') or '').strip())
+    if title and _not_a_registration_title(title):
+        title = old_fields.get('title') or ''
     fields['title'] = title
-    if not title or len(title)>200:
-        return _need_info(ctx, 'create_todo', fields, '어떤 할 일을 등록할까?')
     domain_source = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', raw)
     named_domain = _domain_in_text(domain_source)
     explicitly_named = named_domain and (
@@ -531,6 +537,23 @@ def _stage_create(a, ctx):
         or re.search(re.escape(named_domain) + r'\s*(?:으)?로', domain_source, re.I))
     if explicitly_named:
         fields['domain'], fields['domain_selected'] = named_domain, True
+    missing_title = not title or len(title) > 200
+    assumed_time = None
+    # A dated intake that starts without a title defaults bare early hours to
+    # afternoon. Named requests retain the usual AM/PM clarification.
+    if ((missing_title or fields.get('ask_domain')) and fields.get('date')
+            and not fields.get('time') and 1 <= (fields.get('ambiguous_hour') or 0) <= 6):
+        assumed_time = fields['time'] = f"{fields.pop('ambiguous_hour') + 12:02d}:00"
+    if missing_title:
+        fields['title'] = ''
+        fields['ask_domain'] = True
+        question = '어떤 할 일을 등록할까?'
+        if assumed_time:
+            question = f"시작 시각은 {assumed_time}으로 해석했어. {question}"
+        return _need_info(ctx, 'create_todo', fields, question)
+    if fields.get('ask_domain') and not fields.get('domain_selected'):
+        return _need_info(ctx, 'create_todo', fields,
+                          '어느 분류에 넣을까? ' + ', '.join(DOMAINS))
     domain = (fields.get('domain') if fields.get('domain_selected')
               else _registration_domain(title, fields.get('domain')))
     if domain not in DOMAINS:
@@ -580,6 +603,7 @@ def _stage_create(a, ctx):
             'date':d,'time':t,'minutes':minutes,'location':loc,
             'project':str(fields.get('project') or '')[:100], 'fixed':bool(fields.get('fixed') or False)}
     ctx.draft = None
+    ctx.draft_question = ''
     return _stage('create_todo',args,ctx)
 
 
