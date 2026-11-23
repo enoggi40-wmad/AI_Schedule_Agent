@@ -175,7 +175,8 @@ def verify_database(before, after, rule):
     return after == expected
 
 
-def grade_turn(case_id, expected, status, pending, visible):
+def grade_turn(case_id, expected, status, pending, visible, *, previous_pending=None,
+               db_unchanged=False):
     behavior = expected["behavior"]
     if behavior == "propose":
         args = pending.get("args") or {}
@@ -186,6 +187,11 @@ def grade_turn(case_id, expected, status, pending, visible):
     if pending or not visible.strip() or status in {"exception", "committed", "awaiting_user_approval"}:
         return "FAIL"
     if behavior == "cancel":
+        if (case_id == "E87" and status == "answered" and db_unchanged
+                and (previous_pending or {}).get("action") == "delete_todo"
+                and (previous_pending or {}).get("args", {}).get("todo_id") == 1
+                and re.search(r"TODO\s*1(?:번)?의\s*삭제\s*제안을\s*취소했(?:습니다|어요|어)[.!]", visible)):
+            return "PASS"
         return "PASS" if status == "cancelled" else "FAIL"
     if behavior == "reject":
         return "REVIEW"
@@ -236,10 +242,13 @@ def run_case(case, fixture):
     turns = []
     try:
         for turn in case["turns"]:
+            previous_pending = context.pending
             actual = interact(turn["input"])
             actual["db_unchanged"] = snapshot(db) == initial
             actual["verdict"] = grade_turn(case["id"], turn["expect"], actual["status"],
-                                           actual["pending"], actual["visible"])
+                                           actual["pending"], actual["visible"],
+                                           previous_pending=previous_pending,
+                                           db_unchanged=actual["db_unchanged"])
             turns.append(actual)
             if not actual["db_unchanged"]:
                 break

@@ -146,8 +146,14 @@ def _stage_reschedule(a, ctx):
         raise AgentError('고정 일정은 자동으로 이동할 수 없어.')
     d = _date(a.get('date') or s['work_date'])
     date_evidence=_user_evidence(ctx.last_user_text)
-    if d != s['work_date'] and (not date_evidence['date'] or (date_evidence['date_value'] and d!=date_evidence['date_value'])):
+    dates = re.findall(r'\d{4}-\d{1,2}-\d{1,2}', ctx.last_user_text)
+    stated_date = date_evidence['date_value']
+    if len(dates) == 2 and _date(dates[0]) == s['work_date']:
+        stated_date = _date(dates[1])
+    if d != s['work_date'] and (not date_evidence['date'] or (stated_date and d != stated_date)):
         raise AgentError('사용자가 지정하지 않은 날짜로 임의 변경할 수 없어. 날짜를 질문해 줘.')
+    if date_evidence['invalid_time']:
+        raise AgentError('유효하지 않은 시작 시각이야. 00:00~23:59 사이로 알려줘.')
     t = _time(a.get('time') or s['start_time'])
     if a.get('time') and t != s['start_time'] and not _user_evidence(ctx.last_user_text)['time']:
         raise AgentError('사용자가 말하지 않은 시작 시간을 임의로 설정할 수 없어. 시간을 질문해 줘.')
@@ -270,20 +276,33 @@ def _verified_todo(a, ctx, *, active=True):
 
 def _user_evidence(raw):
     raw = str(raw or '')
+    raw = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', raw)
     date_mentioned = bool(re.search(r'오늘|내일|모레|이번\s*주|다음\s*주|[월화수목금토일]요일|\d{1,4}\s*[-/.년]\s*\d{1,2}|\d{1,2}월',raw))
-    tm = re.search(r'(?:오전|오후|아침|저녁|밤)?\s*(?:[01]?\d|2[0-3])\s*:\s*[0-5]\d|(?:오전|오후|아침|저녁|밤)?\s*(?:2[0-3]|1\d|0?\d)시(?!간)\s*(?:[0-5]?\d분)?', raw)
+    clock = r'(?<!\d)\d+\s*:\s*\d+(?!\d)'
+    invalid_time = any(not timeparse(re.sub(r'\s+', '', token)) for token in re.findall(clock, raw))
+    tm = re.search(
+        r'(?<!\d)\d+\s*:\s*\d+(?!\d)|정오|자정|'
+        r'(?<!\d)(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
+        r'\d{1,2}\s*시(?!간)(?:\s*(?:\d{1,2}\s*분|반))?', raw)
     # 시간 표현과 소요 시간(2시간)을 혼동하지 않는다.
     time_value = ''
     ambiguous_hour = None
     if tm:
         phrase = re.sub(r'\s+', ' ', tm.group()).strip()
-        if '시' in phrase and not re.search(r'오전|오후|아침|저녁|밤', phrase):
-            hour_match = re.search(r'(\d{1,2})시', phrase)
+        if '시' in phrase and not re.search(r'오전|오후|아침|저녁|밤|낮', phrase):
+            hour_match = re.search(r'(\d{1,2})\s*시', phrase)
             if hour_match and 1 <= int(hour_match.group(1)) <= 12:
                 ambiguous_hour = int(hour_match.group(1))
         if ambiguous_hour is None:
-            time_value = timeparse(phrase)
-    dm = re.search(r'(?:(\d+)\s*시간\s*(\d+)\s*분|(?:(\d+)\s*시간|한\s*시간|두\s*시간)(?:\s*반)?|(\d+)\s*분|반\s*시간)', raw)
+            normalized = re.sub(r'\s*시\s*반$', '시 30분', phrase.replace('낮', '오후'))
+            normalized = re.sub(r'(\d)\s+시', r'\1시', normalized)
+            normalized = re.sub(r'(\d)\s+분', r'\1분', normalized)
+            if ':' in normalized:
+                normalized = re.sub(r'\s+', '', normalized)
+            time_value = {'정오': '12:00', '자정': '00:00'}.get(normalized) or timeparse(normalized)
+            invalid_time = invalid_time or not time_value
+    dm = re.search(r'(?:(\d+)\s*시간\s*(\d+)\s*분|(?:(\d+)\s*시간|한\s*시간|두\s*시간)(?:\s*반)?|(\d+)\s*분|반\s*시간)',
+                   raw[:tm.start()] + ' ' + raw[tm.end():] if tm else raw)
     duration = None
     if dm:
         phrase=dm.group()
@@ -300,7 +319,7 @@ def _user_evidence(raw):
             except AgentError: pass
         else:
             date_value=dateparse(raw)
-    return {'date':date_mentioned,'time':bool(tm),'minutes':bool(dm),
+    return {'date':date_mentioned,'time':bool(tm),'minutes':bool(dm),'invalid_time':invalid_time,
             'date_value':date_value,'time_value':time_value,'minutes_value':duration,'ambiguous_hour':ambiguous_hour}
 
 
@@ -322,6 +341,13 @@ def _resume_draft(raw, ctx):
         return {'status':'cancelled','message':msg}
     evidence=_user_evidence(raw)
     fields=dict(ctx.draft['fields'])
+    if evidence['invalid_time']:
+        return _stage_create(fields, ctx)
+    if not fields.get('title') and not any(evidence[key] for key in ('date', 'time', 'minutes')):
+        title = raw.strip(' "\'“”‘’')
+        if title:
+            fields['title'] = title
+            return _stage_create(fields, ctx)
     if fields.get('ambiguous_hour') and raw.strip() in ('오전','오후','아침','저녁','밤'):
         hour=int(fields.pop('ambiguous_hour'))
         if raw.strip() in ('오후','저녁','밤') and hour<12: hour+=12
@@ -358,13 +384,17 @@ _SCHEDULE_CREATE_SUFFIX = re.compile(
     r'\s*일정\s*(?:을|를)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
     r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|래)?[.!?\s]*$'
 )
+_TIMED_CREATE_SUFFIX = re.compile(
+    r'\s*(?:일정\s*(?:으로|을|를)?\s*)?(?:추가|등록|만들어|잡아)'
+    r'\s*(?:해)?\s*(?:줘|주세요)[.!?\s]*$'
+)
 _SCHEDULE_TITLE_METADATA = re.compile(
     r'(?<!\w)(?:'
     r'\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|'
     r'(?:(?:이번|다음)\s*주\s*)?[월화수목금토일]요일|오늘|내일|모레|'
-    r'(?:(?:오전|오후|아침|저녁|밤)\s*)?'
-    r'(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분)?)|'
-    r'(?:\d+|한|두)\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분|반\s*시간'
+    r'정오|자정|(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
+    r'(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*(?:\d{1,2}\s*분|반|정각))?)|'
+    r'(?:\d+|한|두)\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분(?:짜리)?|반\s*시간'
     r')(?:\s*(?:부터|동안|에|간))?(?!\w)'
 )
 
@@ -372,16 +402,24 @@ _SCHEDULE_TITLE_METADATA = re.compile(
 def _schedule_title(raw, proposed=''):
     """Clean unquoted titles taken from a natural-language registration request."""
     suffix = _SCHEDULE_CREATE_SUFFIX.search(raw)
+    if not suffix and _SCHEDULE_TITLE_METADATA.search(raw):
+        suffix = _TIMED_CREATE_SUFFIX.search(raw)
+    if suffix or re.search(r'(?:추가|등록|만들어)\s*(?:해)?\s*(?:줘|주세요)[.!]?$', raw):
+        quoted = re.findall(r'"([^"]+)"|“([^”]+)”|\'([^\']+)\'|‘([^’]+)’', raw)
+        if len(quoted) == 1:
+            return next(value for value in quoted[0] if value)
     if not suffix or re.search(r'제목\s*(?:은|을|[:：])|["“”\'‘’]', raw):
         return proposed
     body = raw[:suffix.start()].strip()
+    if not _SCHEDULE_TITLE_METADATA.sub(' ', body).strip(' ,，.'):
+        return ''
     source = proposed or body
     if proposed and not re.search(rf'(?<!\w){re.escape(proposed)}(?!\w)', body):
         source = re.sub(r'\s*일정$', '', proposed).strip()
         if not source or not re.search(rf'(?<!\w){re.escape(source)}(?!\w)', body):
             return proposed
     title = ' '.join(_SCHEDULE_TITLE_METADATA.sub(' ', source).split()).strip(' ,，.')
-    return title or proposed
+    return title
 
 
 def _stage_create(a, ctx):
@@ -410,6 +448,9 @@ def _stage_create(a, ctx):
         fields['ambiguous_hour'] = evidence['ambiguous_hour']
     if evidence['minutes_value']:
         fields['minutes'] = evidence['minutes_value']
+    if evidence['invalid_time']:
+        fields.pop('time', None)
+        return _need_info(ctx, 'create_todo', fields, '유효하지 않은 시작 시각이야. 00:00~23:59 사이로 알려줘.')
     # 마감일/장소/고정 여부도 사용자가 말하지 않았는데 모델이 생성한 값이면 버린다.
     old_fields = ctx.draft.get('fields', {}) if ctx.draft else {}
     if not re.search(r'마감|기한|까지|데드라인', raw) and not old_fields.get('deadline'):

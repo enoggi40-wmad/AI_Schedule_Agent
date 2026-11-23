@@ -12,6 +12,7 @@ from services.legacy import session_collision, session_valid
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
 from agent.actions import _schedule_title
+from agent.readers import _date
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -612,12 +613,13 @@ def _no_tool_fallback(raw,ctx):
         if not title:
             return _reply(ctx,'needs_information','어떤 일정을 추가할까?')
         evidence=_user_evidence(raw)
-        if not evidence['date_value']:
-            return _need_info(ctx,'create_todo',{'title':title},'어느 날짜에 할까?')
-        fields={'title':title,'date':evidence['date_value']}
+        fields={'title':title}
+        if evidence['date_value']: fields['date']=evidence['date_value']
         if evidence['time_value']: fields['time']=evidence['time_value']
         if evidence['ambiguous_hour']: fields['ambiguous_hour']=evidence['ambiguous_hour']
         if evidence['minutes_value']: fields['minutes']=evidence['minutes_value']
+        if not evidence['date_value'] and not evidence['invalid_time']:
+            return _need_info(ctx, 'create_todo', fields, '어느 날짜에 할까?')
         return _stage_create(fields,ctx)
     return None
 def _stage_bulk_or_ask_conflict(d, ctx):
@@ -738,6 +740,8 @@ def _direct_reschedule(raw, ctx):
         return _reply(ctx, 'needs_information',
                       f"{ev['date_value']}에 해당하는 일정이 여러 개야: {options}. 어떤 회차인지 구체적으로 알려줘.")
     target = matches[0]
+    if ev['invalid_time']:
+        return _reply(ctx, 'needs_information', '유효하지 않은 시작 시각이야. 00:00~23:59 사이로 알려줘.')
     if ev['ambiguous_hour']:
         return _reply(ctx, 'needs_information',
                       f"{ev['ambiguous_hour']}시는 오전이야, 오후야? 기존 일정은 {target['start_time']}이야.")
@@ -750,7 +754,11 @@ def _direct_reschedule(raw, ctx):
     ctx.last_session_id = target['id']
     ctx.last_range = (ev['date_value'], ev['date_value'])
     _audit('direct_reschedule_lookup', date=ev['date_value'], session_id=target['id'])
-    return _stage_reschedule({'session_id':target['id'], 'date':target['work_date'],
+    dates = re.findall(r'\d{4}-\d{1,2}-\d{1,2}', raw)
+    if len(dates) > 2:
+        return _reply(ctx, 'needs_information', '변경 후 날짜를 하나로 지정해 줘.')
+    destination = _date(dates[1]) if len(dates) == 2 else target['work_date']
+    return _stage_reschedule({'session_id':target['id'], 'date':destination,
                               'time':ev['time_value']}, ctx)
 def _direct_todo_id_edit(raw, ctx):
     """명시적 TODO ID 수정/삭제는 DB 조회 후 기존 승인 경로로 전달한다.
@@ -758,7 +766,7 @@ def _direct_todo_id_edit(raw, ctx):
     모델이 검색 도구를 건너뛰어도 실제 DB에서 검증한 ID만 사용한다.
     날짜/회차 변경과 제목 수정은 구분하고, 승인 전에는 DB를 변경하지 않는다.
     """
-    match = re.search(r'\bTODO\s*ID\s*[:：#]?\s*(\d+)\b', raw, re.I)
+    match = re.search(r'\bTODO\s*ID\s*[:：#]?\s*(\d+)(?![\dA-Za-z_])', raw, re.I)
     if not match:
         return None
 
@@ -766,12 +774,15 @@ def _direct_todo_id_edit(raw, ctx):
     if re.search(r'회차|수행\s*일정|세션', raw):
         return None
 
-    if re.search(r'삭제하지|지우지|삭제는\s*하지', raw):
-        return None
-    is_delete = bool(re.search(r'삭제|지워|지우기', raw))
+    is_delete = bool(re.search(r'삭제|지워|지우기', raw)) and not re.search(r'삭제하지|지우지|삭제는\s*하지', raw)
+    state_action = None
+    if re.search(r'완료\s*(?:처리|로\s*변경)', raw):
+        state_action = 'complete_todo'
+    elif re.search(r'취소\s*상태', raw):
+        state_action = 'cancel_todo'
     is_title_edit = bool(re.search(r'이름|제목', raw) and
                          re.search(r'변경|수정|바꾸|바꿔|고치|고쳐', raw))
-    if not (is_delete or is_title_edit):
+    if not (is_delete or is_title_edit or state_action):
         return None
 
     todo_id = int(match.group(1))
@@ -783,6 +794,8 @@ def _direct_todo_id_edit(raw, ctx):
     if is_delete:
         _audit('direct_todo_id_delete_lookup', todo_id=todo_id)
         return _stage_simple_todo('delete_todo', {'todo_id': todo_id}, ctx)
+    if state_action:
+        return _stage_simple_todo(state_action, {'todo_id': todo_id}, ctx)
 
     title_match = re.search(
         r'(?:이름|제목)(?:을|를|은|는)?\s*(.+?)\s*(?:으로|로)\s*'
@@ -841,9 +854,12 @@ def _ordinal_delete_number(raw):
 
 def _direct_todo_list(raw, ctx):
     """Show a DB-backed, stable list and remember its displayed ordinal mapping."""
-    if not _is_todo_list_request(raw):
+    filtered = re.fullmatch(r'TODO\s*제목에\s*[\'"]([^\'"]+)[\'"](?:이|가)\s*들어가는\s*항목만\s*보여줘[.!]?', raw, re.I)
+    if not filtered and not _is_todo_list_request(raw):
         return None
     rows = db.execute('SELECT id, title FROM todo WHERE canceled=0 ORDER BY id ASC').fetchall()
+    if filtered:
+        rows = [row for row in rows if filtered.group(1).casefold() in row['title'].casefold()]
     ctx.last_displayed_todo_ids = [row['id'] for row in rows]
     ctx.last_response_kind = 'todo_list'
     ctx.last_todo_ids = list(ctx.last_displayed_todo_ids)
@@ -858,8 +874,11 @@ def _direct_todo_list(raw, ctx):
 def _direct_list_ordinal_delete(raw, ctx):
     """Interpret '2번' as displayed list position, never silently as TODO ID."""
     ordinal = _ordinal_delete_number(raw)
-    if ordinal is None:
+    rename = re.fullmatch(r'(\d+)\s*번(?:의)?\s*(?:제목|이름)을?\s*바꾸고\s*싶어[.!]?', raw)
+    if ordinal is None and not rename:
         return None
+    if rename:
+        ordinal = int(rename.group(1))
     ids = ctx.last_displayed_todo_ids if ctx.last_response_kind == 'todo_list' else []
     if not ids:
         return _reply(ctx, 'needs_information',
@@ -874,7 +893,53 @@ def _direct_list_ordinal_delete(raw, ctx):
     ctx.selected_todo_id = todo_id
     ctx.last_response_kind = None
     ctx.last_displayed_todo_ids = []
+    if rename:
+        ctx.title_edit_draft = {'todo_id': todo_id}
+        return _reply(ctx, 'needs_information', f"TODO ID {todo_id} '{_todo(todo_id)['title']}'의 새 이름을 알려줘.")
     return _stage_simple_todo('delete_todo', {'todo_id': todo_id}, ctx)
+
+
+def _direct_todo_read(raw, ctx):
+    if re.fullmatch(r'(?:현재\s*)?(?:등록된\s*)?TODO는?\s*(?:총\s*)?몇\s*개(?:야|니)?[?]?', raw, re.I):
+        count = db.execute('SELECT COUNT(*) FROM todo WHERE canceled=0').fetchone()[0]
+        return _reply(ctx, 'answered', f'TODO는 총 {count}개야.')
+    match = re.fullmatch(r'TODO\s*ID\s*:\s*(\d+)(?:에\s*배정된)?\s*(제목|소요\s*시간)(?:은|는)?\s*(?:알려줘|몇\s*분이야)[?.]?', raw, re.I)
+    if match:
+        row = _todo(match.group(1), active=False)
+        answer = row['title'] if match.group(2) == '제목' else f"{row['minutes']}분"
+        return _reply(ctx, 'answered', f"TODO ID:{row['id']} {match.group(2)}은 {answer}이야.")
+    return None
+
+
+def _direct_named_delete(raw, ctx):
+    if not re.search(r'(?:삭제해줘|지워줘)(?:[.!]|$)', raw):
+        return None
+    if re.search(r'삭제하지|지우지|제외|말고|전체|모두', raw):
+        return None
+    if re.search(r'회차', raw):
+        ev = _user_evidence(raw)
+        if not ev['date_value'] or _user_range(raw) or ev['invalid_time'] or ev['ambiguous_hour']:
+            return None
+        rows = _session_query(ev['date_value'], ev['date_value'])
+        matches = [row for row in rows if row['title'] in raw and
+                   (not ev['time_value'] or row['start_time'] == ev['time_value'])]
+        if len(matches) == 1:
+            ctx.last_range = (ev['date_value'], ev['date_value'])
+            ctx.last_session_ids = {matches[0]['id']}
+            return _stage_delete_ids({'session_ids': [matches[0]['id']]}, ctx)
+        return None
+    if not re.search(r'TODO', raw, re.I) or re.search(r'\bID\b', raw, re.I):
+        return None
+    rows = db.execute('SELECT id, title, domain FROM todo WHERE canceled=0 ORDER BY id').fetchall()
+    matches = [row for row in rows if row['title'] and row['title'] in raw]
+    if len(matches) > 1:
+        choices = ', '.join(f"TODO ID:{row['id']} {row['title']} ({row['domain']})" for row in matches)
+        return _reply(ctx, 'needs_information', f'삭제할 항목의 TODO ID를 알려줘: {choices}')
+    if len(matches) == 1:
+        ctx.last_todo_ids = [matches[0]['id']]
+        ctx.selected_todo_id = matches[0]['id']
+        return _stage_simple_todo('delete_todo', {'todo_id': matches[0]['id']}, ctx)
+    return None
 
 
 def agent_turn_v26(raw,ctx,*,client=None):
@@ -977,14 +1042,22 @@ def agent_turn_v26(raw,ctx,*,client=None):
                 print('AI > 승인된 작업을 실행하지 못했어: '+str(exc))
                 ctx.messages.append({'role':'assistant','content':'변경 실패: '+str(exc)})
                 return {'status':'error','message':str(exc)}
-        if norm in NO_WORDS:
+        if norm in NO_WORDS or re.fullmatch(
+                r'(?:아니(?:요)?\s*[,，]?\s*|그거\s*)?(?:취소해(?:줘)?|취소|삭제하지\s*마|승인\s*안\s*할게\s*[.,]?\s*취소해(?:줘)?)', norm):
             ctx.pending=None
             if ctx.repeat_draft and ctx.repeat_draft.get('waiting_conflict_move'):
                 ctx.repeat_draft.pop('waiting_conflict_move', None)
             _audit('cancel')
             print('AI > 변경을 취소했어. DB는 그대로야.')
             ctx.messages.append({'role':'assistant','content':'변경 취소, DB 변경 없음.'})
-            return {'status':'cancelled'}
+            return {'status':'cancelled','message':'변경을 취소했어. DB는 그대로야.'}
+        if ctx.pending['action'] == 'create_todo':
+            rename = re.fullmatch(r'(?:아니\s*[,，]?\s*)?제목(?:은|을)?\s*["“\'‘]([^"”\'’]+)["”\'’]\s*(?:으)?로\s*해줘', user_text.rstrip('.!'))
+            if rename:
+                fields = ctx.pending['args'] | {'title': rename.group(1)}
+                ctx.pending = None
+                ctx.draft = {'intent': 'create_todo', 'fields': fields}
+                return _stage_create(fields, ctx)
         # 삭제 제안의 '운동은 남겨줘'는 이전 날짜 범위를 코드에서 보존한다.
         keep_match = re.search(r'([^\s,]+?)(?:은|는)\s*(?:남겨줘|제외해줘|빼줘)', user_text)
         if ctx.pending['action']=='delete_sessions_by_ids' and keep_match:
@@ -1015,6 +1088,9 @@ def agent_turn_v26(raw,ctx,*,client=None):
             direct = _direct_list_ordinal_delete(user_text, ctx)
             if direct is not None:
                 return direct
+            direct = _direct_todo_read(user_text, ctx)
+            if direct is not None:
+                return direct
         except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
             return _reply(ctx, 'error', str(exc))
     if ctx.last_response_kind == 'todo_list' and not _is_todo_list_request(user_text):
@@ -1024,6 +1100,9 @@ def agent_turn_v26(raw,ctx,*,client=None):
     if not ctx.pending:
         try:
             direct = _direct_todo_id_edit(user_text, ctx)
+            if direct is not None:
+                return direct
+            direct = _direct_named_delete(user_text, ctx)
             if direct is not None:
                 return direct
             direct = _direct_bulk_reschedule(user_text, ctx)
