@@ -2,9 +2,22 @@
 import json
 import html
 import webbrowser
+from datetime import datetime, timedelta
 from pathlib import Path
 from config import DATA_DIR
 from database.connection import db, korea_now
+
+def format_session_interval(row):
+    try:
+        start = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}")
+        if row['minutes'] <= 0:
+            raise ValueError('Duration must be positive')
+        end = start + timedelta(minutes=row['minutes'])
+    except (ValueError, TypeError, OverflowError):
+        return f"{row['start_time']} (종료 시각 확인 필요)"
+    end_label = end.strftime('%H:%M' if start.date() == end.date() else '%Y-%m-%d %H:%M')
+    return f"{row['start_time']}~{end_label}"
+
 
 def agent_calendar_rows():
     """활성 TODO의 실제 수행 회차만 조회한다. 미래/과거 모두 표시 가능."""

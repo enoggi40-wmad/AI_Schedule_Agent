@@ -138,30 +138,37 @@ def session_valid(work_date, start_time, minutes, deadline, deadline_time):
     return True, ''
 
 
-def session_collision(work_date, work_time, minutes, location, todo_id, exclude_session_id=None):
+def session_collision(work_date, work_time, minutes, location, todo_id, exclude_session_id=None,
+                      *, planned_times=None):
     """확정된 수행 회차와의 겹침/등록된 이동 시간 충돌 검사."""
-    start = int(work_time[:2]) * 60 + int(work_time[3:])
-    end = start + int(minutes)
+    start = datetime.fromisoformat(f'{work_date}T{work_time}')
+    end = start + timedelta(minutes=int(minutes))
+    previous = (start.date() - timedelta(days=1)).isoformat()
     for row in db.execute("""SELECT s.*, t.title FROM work_sessions s
         JOIN todo t ON s.todo_id=t.id
-        WHERE s.work_date=? AND t.canceled=0 AND t.progress!='완료' """, (work_date,)).fetchall():
+        WHERE (s.work_date BETWEEN ? AND ? OR (s.work_date<? AND s.minutes>1440))
+        AND t.canceled=0 AND t.progress!='완료' """, (previous, end.date().isoformat(), previous)).fetchall():
         if exclude_session_id is not None and row['id'] == exclude_session_id:
             continue
-        other_start = int(row['start_time'][:2]) * 60 + int(row['start_time'][3:])
-        other_end = other_start + int(row['minutes'])
+        other_time = (planned_times or {}).get(row['id'], row['start_time'])
+        try:
+            other_start = datetime.fromisoformat(f"{row['work_date']}T{other_time}")
+            other_end = other_start + timedelta(minutes=int(row['minutes']))
+        except (ValueError, TypeError):
+            return row, '기존 일정의 시각이나 소요 시간을 확인해야 해'
         if start < other_end and other_start < end:
             return row, '수행 시간 겹침'
         other_loc = row['location'] or ''
-        if location and other_loc and location != other_loc:
+        if row['work_date'] == work_date and location and other_loc and location != other_loc:
             if end <= other_start:
                 travel = db.execute('SELECT minutes FROM travel_times WHERE origin=? AND destination=?',
                                     (location, other_loc)).fetchone()
-                if travel and end + int(travel['minutes']) > other_start:
+                if travel and end + timedelta(minutes=int(travel['minutes'])) > other_start:
                     return row, '이동 시간 부족'
             elif other_end <= start:
                 travel = db.execute('SELECT minutes FROM travel_times WHERE origin=? AND destination=?',
                                     (other_loc, location)).fetchone()
-                if travel and other_end + int(travel['minutes']) > start:
+                if travel and other_end + timedelta(minutes=int(travel['minutes'])) > start:
                     return row, '이동 시간 부족'
     return None, ''
 

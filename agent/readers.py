@@ -273,7 +273,18 @@ def _read_recommend(a, ctx):
             'prioritized_todos':[_serialize_todo(r) for r in rows[:20]],
             'note':'조회 기반 우선순위 추천이야. 실제 자동 배치는 기존 메뉴 6번에서 승인 후 실행할 수 있어.'}
 
+_ENTITY_ID = {
+    'todo': re.compile(r'\bTODO\s*(?:ID\s*[:：#]?\s*)?(\d+)(?![\dA-Za-z_])', re.I),
+    'session': re.compile(r'(?:회차|세션)\s*(?:ID\s*[:：#]?\s*)?(\d+)(?![\dA-Za-z_])', re.I),
+}
+_LEADING_LIST_POSITION = re.compile(
+    r'^\s*(?:(?:방금|직전)(?:\s*(?:목록|리스트)(?:의|에서)?)?\s*|그\s*중\s*)?\d+\s*번')
+
+
+def _explicit_ids(text, kind):
+    return {int(value) for value in _ENTITY_ID[kind].findall(text)}
+
+
 def _user_explicit_id(ctx, value):
-    text = ctx.last_user_text
-    return bool(re.search(r'(?<!\d)' + re.escape(str(value)) + r'\s*(?:번|ID|회차|TODO)(?!\w)', text, re.I) or re.fullmatch(r'\s*' + re.escape(str(value)) + r'\s*', text))
+    return _explicit_ids(ctx.last_user_text, 'todo') == {value}
 

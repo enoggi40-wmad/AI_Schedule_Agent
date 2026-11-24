@@ -27,7 +27,7 @@ def main():
 
     def start(case_id):
         case = cases[case_id]
-        for table in ("work_sessions", "todo"):
+        for table in ("selected_pattern_dates", "work_sessions", "todo"):
             db.execute(f"DELETE FROM {table}")
         for table, rows in bundle["fixtures"][case["fixture"]].items():
             for row in rows:
@@ -80,7 +80,7 @@ def main():
 
     fallback = lambda _: {"content": ""}
     for key in ("E12", "E15", "E17", "E18", "E19", "E20", "E22", "E23", "E24", "E42", "E43", "E47", "E48", "E50",
-                "E52", "E53", "E54", "E61", "E62", "E63", "E80", "E83", "E84",
+                "E52", "E53", "E54", "E55", "E61", "E62", "E63", "E64", "E80", "E83", "E84",
                 "E85", "E89", "E90", "E91", "E92", "E93"):
         case, ctx, initial = start(key)
         client = fallback if key in {"E12", "E15", "E18", "E19", "E22", "E23", "E80",
@@ -317,6 +317,200 @@ def main():
         assert not app.exception and not app.error
         assert verify_database(initial, snapshot(db), dict(
             kind="create", title=project_title, date=tomorrow, time="16:00", minutes=60))
+
+    _, ctx, initial = start("E61")
+    assert turn(f"{day} 운동만 삭제해줘", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["session_ids"] == [1] and snapshot(db) == initial
+    assert "회차 1" in ctx.pending["summary"] and "데이터베이스 과제" not in ctx.pending["summary"]
+    assert turn("응", ctx)["status"] == "committed"
+    after = snapshot(db)
+    assert verify_database(initial, after, {"kind": "delete_sessions", "todo_id": 1, "session_ids": [1]})
+    assert turn("응", ctx)["status"] == "no_pending" and snapshot(db) == after
+
+    _, ctx, initial = start("E61")
+    assert turn("운동 삭제하고 데이터베이스 과제도 삭제해줘", ctx)["status"] == "needs_information"
+    assert ctx.pending is None and ctx.draft is None and snapshot(db) == initial
+
+    for bad in (f"{next_day} 회차 ID:1 삭제해줘", f"{day} 10:00 회차 ID:1 삭제해줘",
+                f"{day} TODO ID:2 회차 ID:1 삭제해줘", f"{day} 데이트 회차 ID:1 삭제해줘",
+                f"{day} TODO ID:1 삭제해줘", "15:00 TODO ID:1 삭제해줘"):
+        _, ctx, initial = start("E61")
+        assert turn(bad, ctx)["status"] == "needs_information", bad
+        assert ctx.pending is None and snapshot(db) == initial
+
+    def add_synthetic_session():
+        db.execute("INSERT INTO work_sessions(todo_id,work_date,start_time,minutes) VALUES(1,?,'20:30',30)", (day,))
+        db.commit()
+
+    _, ctx, _ = start("E61")
+    add_synthetic_session()
+    initial = snapshot(db)
+    assert turn(f"{day} 운동만 삭제해줘", ctx)["status"] == "needs_information"
+    assert ctx.pending is None and snapshot(db) == initial
+
+    for request in (f"{day} 운동만 삭제해줘", f"{day} 일정 삭제해줘", "TODO ID:1 삭제해줘"):
+        _, ctx, initial = start("E61")
+        def range_tool(_):
+            return {"tool_calls": [{"function": {"name": "delete_sessions_in_range",
+                    "arguments": {"start_date": day, "end_date": day}}}]}
+        assert turn(request, ctx, range_tool)["status"] == "awaiting_user_approval", request
+        assert snapshot(db) == initial
+        add_synthetic_session()
+        changed = snapshot(db)
+        assert turn("응", ctx)["status"] == "error", request
+        assert turn("응", ctx)["status"] == "no_pending" and snapshot(db) == changed
+
+    _, ctx, _ = start("E61")
+    db.execute("INSERT INTO selected_pattern_dates(todo_id, work_date) VALUES(1, ?)", (day,))
+    db.commit()
+    db.execute("""CREATE TEMP TRIGGER fault_todo_delete BEFORE DELETE ON todo
+                  WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT, 'injected final delete failure'); END""")
+    try:
+        initial = snapshot(db)
+        assert turn("TODO ID:1 삭제해줘", ctx)["status"] == "awaiting_user_approval"
+        assert turn("응", ctx)["status"] == "error"
+        assert snapshot(db) == initial and ctx.pending is None
+    finally:
+        db.execute("DROP TRIGGER fault_todo_delete")
+
+    case, ctx, initial = start("E73")
+    result = case_turn(case, 0, ctx)
+    assert result["status"] == "needs_information" and "어떤 일정" in result["message"]
+    assert ctx.session_move_draft["time"] == "17:00" and ctx.session_move_draft["selected"] is None
+    assert set(ctx.session_move_draft["candidates"]) == {1, 2, 3}
+    assert turn("응", ctx)["status"] == "needs_information" and snapshot(db) == initial and ctx.pending is None
+    assert turn("회차 ID:999", ctx)["status"] == "needs_information" and ctx.pending is None
+    assert turn("운동", ctx)["status"] == "awaiting_user_approval" and snapshot(db) == initial
+    assert ctx.pending["args"]["session_id"] == 1 and ctx.pending["args"]["time"] == "17:00"
+    assert turn("응", ctx)["status"] == "committed"
+    assert verify_database(initial, snapshot(db), dict(kind="move", session_id=1, date=day, time="17:00"))
+
+    _, ctx, initial = start("E73")
+    assert "몇 시" in turn(f"{day} 데이터베이스 과제 옮겨줘", ctx)["message"]
+    assert ctx.session_move_draft["selected"] == 2
+    assert turn("25:00", ctx)["status"] == "needs_information" and ctx.pending is None
+    assert turn("오전 8시", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["session_id"] == 2 and snapshot(db) == initial
+    assert turn("취소", ctx)["status"] == "cancelled" and ctx.session_move_draft is None
+    assert turn("응", ctx)["status"] == "no_pending" and snapshot(db) == initial
+
+    _, ctx, initial = start("E73")
+    wrong_tool = lambda _: {"tool_calls": [{"function": {
+        "name": "delete_todo", "arguments": {"todo_id": 1}}}]}
+    result = turn("일정 하나를 옮겨줘", ctx, wrong_tool)
+    assert result["status"] == "needs_information" and ctx.pending is None and snapshot(db) == initial
+
+    _, ctx, initial = start("E73")
+    assert turn(f"{day} 일정 옮겨줘", ctx)["status"] == "needs_information"
+    assert turn("운동", ctx)["status"] == "needs_information"
+    db.execute("UPDATE work_sessions SET start_time='15:15' WHERE id=1")
+    db.commit()
+    edited = snapshot(db)
+    assert "바뀌었어" in turn("17:00", ctx)["message"]
+    assert ctx.session_move_draft is None and ctx.pending is None and snapshot(db) == edited
+
+    _, ctx, _ = start("E73")
+    today = now_korea().date().isoformat()
+    db.execute("UPDATE todo SET title='데이터베이스 수업' WHERE id=2")
+    db.execute("UPDATE todo SET title='졸업작품제작' WHERE id=3")
+    db.execute("UPDATE work_sessions SET work_date=?,start_time='13:00',minutes=30 WHERE id=2", (today,))
+    db.execute("UPDATE work_sessions SET work_date=?,start_time='16:00',minutes=240 WHERE id=3", (today,))
+    db.commit()
+    initial = snapshot(db)
+    if "--ollama-dialogue" in sys.argv:
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(str(ROOT / "app.py")).run()
+        ctx = app.session_state.agent_ctx
+
+        def dialogue_turn(text, context, _client=None):
+            results = []
+
+            def record(*args):
+                result = agent_turn_v26(*args)
+                results.append(result)
+                return result
+
+            with patch("agent.api.agent_turn_v26", side_effect=record):
+                app.chat_input[0].set_value(text).run()
+                assert not app.exception and not app.error
+                assert app.session_state.agent_ctx is context
+                return results[0]
+    else:
+        dialogue_turn = turn
+
+    assert dialogue_turn("오늘 일정 추가할거야", ctx, fallback)["status"] == "needs_information"
+    for text in ("일단 졸업작품제작 일정 삭제해줘", "삭제해줘"):
+        result = dialogue_turn(text, ctx)
+        assert result["status"] == "needs_information" and "졸업작품제작" in result["message"]
+        assert ctx.draft is None and ctx.pending is None
+        assert snapshot(db) == initial
+    assert dialogue_turn("응", ctx)["status"] == "no_pending"
+    assert dialogue_turn("졸업작품제작 삭제해줘 오늘 일정 중에", ctx)["status"] == "awaiting_user_approval"
+    assert dialogue_turn("졸업작품제작", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["session_ids"] == [3] and snapshot(db) == initial
+    assert dialogue_turn("취소", ctx)["status"] == "cancelled"
+    result = dialogue_turn("오늘 일정 보여줘", ctx)
+    assert "2. 16:00~20:00 졸업작품제작 (240분)" in result["message"], result
+    assert dialogue_turn("2번 삭제해줘", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["session_ids"] == [3] and snapshot(db) == initial
+    assert dialogue_turn("응", ctx)["status"] == "committed"
+    committed = snapshot(db)
+    assert verify_database(initial, committed, {"kind": "delete_sessions", "session_ids": [3], "todo_id": 3})
+    assert dialogue_turn("응", ctx)["status"] == "no_pending" and snapshot(db) == committed
+
+    _, ctx, initial = start("E73")
+    day = db.execute("SELECT work_date FROM work_sessions WHERE id=1").fetchone()[0]
+    first = db.execute("SELECT todo_id FROM work_sessions WHERE id=1").fetchone()[0]
+    title = db.execute("SELECT title FROM todo WHERE id=?", (first,)).fetchone()[0]
+    db.execute("INSERT INTO work_sessions (todo_id,work_date,start_time,minutes) VALUES (?,?,?,?)",
+               (first, day, "23:30", 90))
+    second = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    db.commit()
+    initial = snapshot(db)
+    assert turn(f"{day} 일정 삭제할거야", ctx)["status"] == "needs_information"
+    assert turn(f"{title} 삭제해줘", ctx)["status"] == "needs_information"
+    assert ctx.pending is None
+    assert ctx.delete_target_draft["date"] == day
+    assert {row["id"] for row in ctx.delete_target_draft["candidates"]} == {1, second}
+    assert turn("응", ctx)["status"] == "no_pending"
+    assert turn(f"회차 ID:{second}", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["args"]["session_ids"] == [second] and snapshot(db) == initial
+    assert turn("취소", ctx)["status"] == "cancelled"
+    assert turn("응", ctx)["status"] == "no_pending"
+
+    assert turn("TODO 목록 보여줘", ctx)["status"] == "answered"
+    assert ctx.last_displayed_list["kind"] == "todo"
+    displayed = turn(f"{day} 일정 보여줘", ctx)
+    assert "23:30~" in displayed["message"] and "01:00" in displayed["message"]
+    assert ctx.last_displayed_list["kind"] == "schedule"
+    assert turn("2번 삭제해줘", AgentContextV26())["status"] == "needs_information"
+    shown = ctx.last_displayed_list["items"][1]["id"]
+    db.execute("UPDATE work_sessions SET minutes=minutes+1 WHERE id=?", (shown,))
+    db.commit()
+    changed = snapshot(db)
+    assert turn("2번 삭제해줘", ctx)["status"] == "needs_information"
+    assert ctx.pending is None and snapshot(db) == changed
+
+    assert turn(f"{day} 일정 보여줘", ctx)["status"] == "answered"
+    shown = ctx.last_displayed_list["items"][1]["id"]
+    assert turn("2번 삭제해줘", ctx)["status"] == "awaiting_user_approval"
+    db.execute("UPDATE work_sessions SET minutes=minutes+1 WHERE id=?", (shown,))
+    db.commit()
+    changed = snapshot(db)
+    assert turn("응", ctx)["status"] == "error"
+    assert ctx.pending is None and snapshot(db) == changed
+
+    assert turn(f"{day} 일정 보여줘", ctx)["status"] == "answered"
+    assert turn("TODO 목록 보여줘", ctx)["status"] == "answered"
+    todo_id = ctx.last_displayed_list["items"][1]["id"]
+    assert turn("2번 일정 삭제해줘", ctx)["status"] == "needs_information"
+    assert turn("2번 삭제해줘", ctx)["status"] == "awaiting_user_approval"
+    assert ctx.pending["action"] == "delete_todo" and ctx.pending["args"]["todo_id"] == todo_id
+    assert snapshot(db) == changed
+    assert turn("취소", ctx)["status"] == "cancelled"
+    assert turn("2번 삭제해줘", ctx)["status"] == "needs_information"
+    assert turn("응", ctx)["status"] == "no_pending" and snapshot(db) == changed
 
     print("PASS: evaluation regressions, exact DB changes, and approval safety")
 

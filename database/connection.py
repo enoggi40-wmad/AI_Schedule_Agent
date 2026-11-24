@@ -16,6 +16,7 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 DB_LOCK = threading.RLock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 db.row_factory = sqlite3.Row
+db.execute('PRAGMA foreign_keys=ON')
 db.execute('''CREATE TABLE IF NOT EXISTS todo (
  id INTEGER PRIMARY KEY, title TEXT, content TEXT, domain TEXT, deadline TEXT,
  periodicity TEXT, rhythm TEXT, progress TEXT, complexity TEXT,
