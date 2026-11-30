@@ -141,7 +141,8 @@ class Client:
                         self.radio_value = element.radio.raw_value
                 elif kind == "markdown":
                     self.markdown.append(element.markdown.body)
-                elif kind == "dataframe":
+                elif kind == "dataframe" and not self.table_rows:
+                    # The TODO table comes first; the per-TODO checklist editors follow it.
                     import pyarrow as pa
                     self.table_rows = pa.ipc.open_stream(element.dataframe.arrow_data.data).read_all().to_pylist()
                 elif kind == "exception":

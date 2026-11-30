@@ -46,10 +46,15 @@ class AgentContextV26:
     last_deleted_session_todo: dict | None = None
     detail_todo_id: int | None = None
     detail_selection: dict | None = None
+    detail_offer: int | None = None
 
     @property
     def delete_scope_date(self):
         return (self.delete_target_draft or {}).get('date')
+
+
+DETAIL_OFFER = ('세부 할 일이나 노트도 추가할까? 세부 할 일은 쉼표로 구분해서 적고(예: 기획, 개발, 테스트) '
+                '노트는 "노트: 내용"처럼 적어줘. 필요 없으면 "아니"라고 해줘.')
 
 
 def _change_summary(action, args, rows=None):
@@ -717,7 +722,13 @@ def _stage_create(a, ctx):
 
 def _stage_update(a, ctx, *, verified_selection=False):
     todo = _verified_todo(a, ctx, verified_selection=verified_selection)
-    changes = a.get('changes')
+    clean = _clean_todo_changes(todo, a.get('changes'))
+    return _stage('update_todo',{'todo_id':todo['id'],'changes':clean},ctx,
+                  snapshots={'todo':dict(todo)})
+
+
+def _clean_todo_changes(todo, changes):
+    """Validate TODO field edits shared by chat proposals and the TODO list form."""
     if not isinstance(changes,dict) or not changes:
         raise AgentError('수정할 필드가 없어.')
     allowed = {'title','content','domain','deadline','deadline_time','location','project','minutes','energy','progress'}
@@ -742,8 +753,7 @@ def _stage_update(a, ctx, *, verified_selection=False):
         else:
             clean[key]=str(value or '')[:1000]
     _validate_todo_deadline(todo, clean)
-    return _stage('update_todo',{'todo_id':todo['id'],'changes':clean},ctx,
-                  snapshots={'todo':dict(todo)})
+    return clean
 
 
 def _validate_todo_deadline(todo, changes):
@@ -846,8 +856,8 @@ def _revalidate_pending(p):
         if (p['snapshots'].get('todo', {}).get('id') != args['todo_id']
                 or p.get('delete_scope') != _todo_delete_children(args['todo_id'])):
             raise AgentError('미리보기 이후 연결 회차나 선택 날짜가 바뀌었어. 다시 확인해 줘.')
-    elif action == 'update_todo' and args['changes'].keys() & {'deadline', 'deadline_time'}:
-        _validate_todo_deadline(_todo(args['todo_id']), args['changes'])
+    elif action in ('update_todo', 'update_todo_details') and args['changes'].keys() & {'deadline', 'deadline_time'}:
+        _validate_todo_deadline(_todo(args['todo_id'], active=False), args['changes'])
 
 
 def _apply_pending(ctx, p):
@@ -1065,6 +1075,10 @@ def _apply_pending(ctx, p):
     ctx.last_deleted_session_todo = deleted_session_todo
     if action == 'update_todo_details':
         ctx.detail_todo_id = a['todo_id']
+    if action in ('create_todo', 'create_recurring_todo'):
+        # 새 TODO 바로 다음 턴에서 세부 할 일이나 노트를 받을 수 있게 대상을 기억한다.
+        ctx.detail_todo_id = ctx.detail_offer = todo_id
+        result += '\n\n' + DETAIL_OFFER
     return {'status':'committed','action':action,'message':result,'verified':True}
 
 # Ollama 공식 tool schema: type=function, function={name,description,parameters}.

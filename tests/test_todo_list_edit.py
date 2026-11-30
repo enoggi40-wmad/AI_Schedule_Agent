@@ -1,0 +1,118 @@
+"""Edit and delete TODOs from the TODO list screen on a synthetic SQLite DB (AppTest + editor)."""
+from contextlib import closing
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+TODOS = "📋 TODO 목록"
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="todo-list-edit-") as directory:
+        path = Path(directory) / "todo.sqlite"
+        os.environ.update(TODO_AGENT_DB_PATH=str(path), TODO_AGENT_DEBUG="0")
+        from streamlit.testing.v1 import AppTest
+        from agent import todo_editor
+        from agent.readers import AgentError
+        from database.connection import db, korea_now
+        from services.todo_details import checklist
+
+        day = (korea_now().date() + timedelta(days=2)).isoformat()
+        items = json.dumps([{"title": "기획", "progress": "완료", "id": 3},
+                            {"title": "개발", "progress": "미진행"}], ensure_ascii=False)
+        with db:
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes,detail) "
+                       "VALUES(1,'보고서','Careers','진행 중',30,?,'초안 먼저',1)", (items,))
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes) "
+                       "VALUES(2,'운동','Lifestyle','미진행',40,'[]','')")
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks) "
+                       "VALUES(3,'깨진 항목','Lifestyle','미진행',10,'{oops')")
+            db.execute("INSERT INTO work_sessions(id,todo_id,work_date,start_time,minutes) VALUES(9,2,?,'07:00',40)", (day,))
+
+        def rows():
+            with closing(sqlite3.connect(path)) as conn:
+                conn.row_factory = sqlite3.Row
+                return {r["id"]: dict(r) for r in conn.execute("SELECT * FROM todo")}
+
+        def sessions():
+            with closing(sqlite3.connect(path)) as conn:
+                return conn.execute("SELECT id,todo_id FROM work_sessions").fetchall()
+
+        # --- editor: fields + checklist + notes in one validated write ---
+        snap = rows()[1]
+        result = todo_editor.edit_todo(snap, {"title": "주간 보고서", "domain": "Careers", "deadline": "",
+                                              "progress": "진행 중"},
+                                       items=[{"title": "기획", "progress": "완료"},
+                                              {"title": "개발", "progress": "완료"},
+                                              {"title": " ", "progress": "미진행"}],
+                                       notes="초안 먼저\n메일 제출")
+        saved = rows()[1]
+        assert result["status"] == "committed" and saved["title"] == "주간 보고서", result
+        assert checklist(saved) == [{"title": "기획", "progress": "완료", "id": 3},
+                                    {"title": "개발", "progress": "완료"}]
+        assert saved["progress"] == "완료" and saved["notes"] == "초안 먼저\n메일 제출"
+        # The completed TODO is still editable (back to 진행 중 by a new item).
+        todo_editor.edit_todo(saved, {}, items=checklist(saved) + [{"title": "검토", "progress": "미진행"}])
+        assert rows()[1]["progress"] == "진행 중"
+
+        before = rows()
+        for snapshot, fields, kwargs, message in [
+            (snap, {"title": "x"}, {}, "바뀌었어"),                       # stale form
+            (rows()[2], {"title": "  "}, {}, "제목"),
+            (rows()[2], {"domain": "Nope"}, {}, "domain"),
+            (rows()[2], {"deadline": "2026-02-30"}, {}, "날짜"),
+            (rows()[2], {"deadline": korea_now().date().isoformat()}, {}, "마감"),  # session after deadline
+            (rows()[2], {}, {"items": [{"title": "a"}, {"title": "a"}]}, "겹쳐"),
+            (rows()[2], {"title": "운동"}, {"notes": ""}, "바뀐 내용"),
+        ]:
+            try:
+                todo_editor.edit_todo(snapshot, fields, **kwargs)
+            except AgentError as exc:
+                assert message in str(exc), (message, exc)
+            else:
+                raise AssertionError(f"accepted {fields} {kwargs}")
+            assert rows() == before
+
+        # --- editor: delete needs a staged proposal, then confirm ---
+        ctx = todo_editor.propose_delete(rows()[2])
+        assert "회차 1개" in ctx.pending["summary"] or "07:00" in ctx.pending["summary"], ctx.pending["summary"]
+        assert rows() == before and len(sessions()) == 1
+        todo_editor.confirm(ctx)
+        assert 2 not in rows() and sessions() == []
+
+        # --- AppTest: the real page, form submit and delete confirmation ---
+        with db:
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes) "
+                       "VALUES(4,'독서','Lifestyle','미진행',20,'[]','')")
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+        app.sidebar.radio[0].set_value(TODOS).run()
+        assert not app.exception, app.exception
+        assert any("읽을 수 없어" in w.value for w in app.warning)  # corrupted checklist is not editable
+        app.text_input(key="todo_4_title").set_value("독서 기록")
+        app.text_area(key="todo_4_notes").set_value("한 장씩")
+        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        assert not app.exception, app.exception
+        assert rows()[4]["title"] == "독서 기록" and rows()[4]["notes"] == "한 장씩"
+        assert any("저장했어" in s.value for s in app.success)
+        assert any(row == "독서 기록" for row in app.dataframe[0].value["제목"])
+
+        app.button(key="todo_4_delete_ask").click().run()
+        assert 4 in rows() and any("영구 삭제" in w.value for w in app.warning)
+        app.button(key="todo_4_delete_no").click().run()
+        assert 4 in rows()
+        app.button(key="todo_4_delete_ask").click().run()
+        app.button(key="todo_4_delete_yes").click().run()
+        assert not app.exception and 4 not in rows()
+        assert set(rows()) == {1, 3}
+        db.close()
+    print("PASS: TODO list edit/delete use the shared validated commit path, stale and invalid edits write nothing")
+
+
+if __name__ == "__main__":
+    main()

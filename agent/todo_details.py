@@ -2,7 +2,8 @@
 import re
 
 from agent.actions import _stage
-from agent.turn_state import clear_work
+from agent.readers import NO_WORDS, YES_WORDS
+from agent.turn_state import Intent, classify_turn, clear_work
 from database.connection import db
 from services.todo_details import checklist, checklist_changes, progress_label
 
@@ -24,6 +25,11 @@ _REQUESTS = (
 )
 _SEPARATOR = re.compile(r'\s*[,，]\s*|\s+(?:및|그리고)\s+|(?:이랑|랑|하고)\s+')
 _TODO_ID = re.compile(r'TODO\s*ID\s*[:：#]?\s*(\d+)', re.I)
+# Answers to the question asked right after a TODO is registered.
+_OFFER_NOTE = re.compile(rf'{_NOTE}\s*[:：]\s*(?P<value>.+)', re.S)
+_OFFER_ITEMS = re.compile(rf'(?P<explicit>{_CHECKLIST}\s*[:：]\s*)?(?P<value>.+?)'
+                          rf'(?P<verb>(?:을|를)?\s*(?:추가|넣어)(?:\s*해)?\s*(?:줘|주세요)?)?[.!]?')
+_OFFER_DECLINE = {'괜찮아', '괜찮아요', '없어', '없어요', '필요 없어', '필요없어', '됐어', '안 할래', '나중에', '아니야'}
 
 
 def _unquote(value):
@@ -78,9 +84,55 @@ def _apply_request(ctx, row, request, reply):
                   snapshots={'todo': dict(row)}, summary=summary)
 
 
+def _begin(ctx, raw):
+    clear_work(ctx)
+    ctx.last_read_session = ctx.last_displayed_list = None
+    ctx.last_user_text = raw
+    ctx.messages.append({'role': 'user', 'content': raw})
+
+
+def _offer_turn(raw, todo_id, ctx, reply):
+    """Answer to "세부 할 일이나 노트도 추가할까?" for the TODO that was just registered."""
+    rows = _find_target(f'TODO ID:{todo_id}')
+    if not rows:
+        return None
+    row = rows[0]
+    norm = raw.strip().lower().rstrip('.!')
+    if norm in NO_WORDS or norm in _OFFER_DECLINE:
+        _begin(ctx, raw)
+        return reply(ctx, 'answered', f"알겠어. 나중에 필요하면 \"{row['title']}에 기획, 개발 추가해줘\"나 "
+                                      f"\"{row['title']} 노트: 내용\"처럼 말해줘.")
+    if norm in YES_WORDS:
+        _begin(ctx, raw)
+        ctx.detail_offer = ctx.detail_todo_id = row['id']
+        return reply(ctx, 'needs_information', '추가할 세부 할 일을 쉼표로 구분해서 알려줘. 예: 기획, 개발, 테스트\n\n'
+                                               '노트는 "노트: 내용"처럼 적어줘.')
+    if any(pattern.fullmatch(raw) for _, pattern in _REQUESTS):
+        return None  # "그 TODO에 … 추가해줘" keeps the general request flow.
+    note = _OFFER_NOTE.fullmatch(raw)
+    if note:
+        request = {'mode': 'note', 'value': note['value'].strip(), 'state': None}
+    else:
+        items = _OFFER_ITEMS.fullmatch(raw.strip())
+        value = items['value'].strip() if items else ''
+        listed = items and (items['explicit'] or _SEPARATOR.search(value) or items['verb'])
+        # A date, time or schedule word means a new request, not a sub-task list.
+        if (not listed or classify_turn(raw).intent not in {Intent.UNKNOWN, Intent.CREATE}
+                or re.search(r'\d|일정|회차|세션|TODO|등록|내일|오늘|모레|제목', value, re.I)):
+            return None
+        request = {'mode': 'check_add', 'value': value, 'state': None}
+    _begin(ctx, raw)
+    return _apply_request(ctx, row, request, reply)
+
+
 def detail_turn(raw, ctx, reply):
     previous, ctx.detail_todo_id = ctx.detail_todo_id, None
+    offer, ctx.detail_offer = ctx.detail_offer, None
     draft = ctx.detail_selection
+    if offer and not draft:
+        answered = _offer_turn(raw, offer, ctx, reply)
+        if answered is not None:
+            return answered
     if draft:
         typed = _TODO_ID.fullmatch(raw)
         ordinal = re.fullmatch(r'(\d+)\s*번', raw)
