@@ -16,7 +16,7 @@ TODOS = "📋 TODO 목록"
 def main():
     with tempfile.TemporaryDirectory(prefix="todo-list-edit-") as directory:
         path = Path(directory) / "todo.sqlite"
-        os.environ.update(TODO_AGENT_DB_PATH=str(path), TODO_AGENT_DEBUG="0")
+        os.environ.update(TODO_AGENT_DB_PATH=str(path), TODO_AGENT_DEBUG="0", AI_SCHEDULE_NO_LOGIN="1")
         from streamlit.testing.v1 import AppTest
         from agent import todo_editor
         from agent.readers import AgentError
@@ -101,6 +101,19 @@ def main():
         assert rows()[4]["title"] == "독서 기록" and rows()[4]["notes"] == "한 장씩"
         assert any("저장했어" in s.value for s in app.success)
         assert any(row == "독서 기록" for row in app.dataframe[0].value["제목"])
+
+        # A TODO without sub-tasks can get its first ones, and later ones are appended.
+        assert checklist(rows()[4]) == []
+        app.text_input(key="todo_4_add").set_value("기획, 개발,")
+        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        assert not app.exception, app.exception
+        assert [(i["title"], i["progress"]) for i in checklist(rows()[4])] == [("기획", "미진행"), ("개발", "미진행")]
+        app.text_input(key="todo_4_add").set_value("기획")
+        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        assert any("겹쳐" in e.value for e in app.error) and len(checklist(rows()[4])) == 2
+        app.text_input(key="todo_4_add").set_value("검토")
+        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        assert not app.exception and [i["title"] for i in checklist(rows()[4])] == ["기획", "개발", "검토"]
 
         app.button(key="todo_4_delete_ask").click().run()
         assert 4 in rows() and any("영구 삭제" in w.value for w in app.warning)

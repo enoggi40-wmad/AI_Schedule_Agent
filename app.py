@@ -6,6 +6,7 @@ from datetime import date
 import html
 from uuid import uuid4
 
+import pandas as pd
 import streamlit as st
 from auth import require_login
 from agent import api as agent
@@ -204,11 +205,15 @@ def todo_edit_panel(todo):
         edited = None
         if items is not None:
             edited = st.data_editor(
-                [{'세부 할 일': item['title'], '상태': item['progress']} for item in items],
+                # Explicit columns: an empty list would give an editor without columns, so no row could be added.
+                pd.DataFrame([(item['title'], item['progress']) for item in items],
+                             columns=['세부 할 일', '상태'], dtype='object'),
                 key=f'todo_{tid}_items', num_rows='dynamic', hide_index=True, use_container_width=True,
                 column_config={'세부 할 일': st.column_config.TextColumn(required=True),
                                '상태': st.column_config.SelectboxColumn(options=states, required=True,
                                                                        default='미진행')})
+            added = st.text_input('세부 할 일 추가 (쉼표로 여러 개)', key=f'todo_{tid}_add',
+                                  placeholder='예: 기획, 개발, 테스트')
         notes = st.text_area('노트', snapshot['notes'] or '', key=f'todo_{tid}_notes')
         saved = st.form_submit_button('저장', type='primary')
     if saved:
@@ -216,6 +221,8 @@ def todo_edit_panel(todo):
                   'deadline': deadline.isoformat() if deadline else ''}
         new_items = None if edited is None else [
             {'title': row.get('세부 할 일'), 'progress': row.get('상태')} for row in _records(edited)]
+        if new_items is not None:
+            new_items += [{'title': part, 'progress': '미진행'} for part in added.split(',') if part.strip()]
         try:
             result = todo_editor.edit_todo(snapshot, fields, items=new_items, notes=notes)
             st.session_state['_todo_flash'] = ('success', result['message'])
@@ -237,7 +244,8 @@ def todo_edit_panel(todo):
 
 
 def _records(edited):
-    return edited.to_dict('records') if hasattr(edited, 'to_dict') else list(edited)
+    rows = edited.to_dict('records') if hasattr(edited, 'to_dict') else list(edited)
+    return [{key: None if pd.isna(value) else value for key, value in row.items()} for row in rows]
 
 
 if page == '💬 AI 채팅':
