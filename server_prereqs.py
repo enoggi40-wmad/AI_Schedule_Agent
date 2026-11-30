@@ -50,9 +50,22 @@ def tailscale():
         print('[확인 필요] Tailscale이 연결되지 않았습니다. 작업 표시줄의 Tailscale 아이콘에서 로그인해 주세요.'
               if current == 'NeedsLogin' else f'[확인 필요] Tailscale 상태: {current or "응답 없음"}')
         return
-    # Tailnet only. This never turns Funnel on.
-    result = run(exe, 'serve', '--bg', str(PORT), timeout=20)
-    print('[OK] Tailscale 연결됨' if result and result.returncode == 0 else '[확인 필요] tailscale serve 설정에 실패했습니다.')
+    # Funnel is public, so it is turned on only when the login gate has a password.
+    from set_password import configured
+    if not configured():
+        print('[확인 필요] 비밀번호가 없어 Funnel을 켜지 않습니다.')
+        return
+    try:
+        result = subprocess.run([exe, 'funnel', '--bg', str(PORT)], capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=25, stdin=subprocess.DEVNULL)
+        output, ok = result.stdout + result.stderr, result.returncode == 0
+    except subprocess.TimeoutExpired as exc:  # waits for the account owner to enable Funnel
+        output, ok = (exc.stdout or b'').decode('utf-8', 'replace') + (exc.stderr or b'').decode('utf-8', 'replace'), False
+    if ok:
+        print('[OK] Funnel 켜짐 (인터넷에서 비밀번호로 접속)')
+    else:
+        print('[확인 필요] Funnel을 켜지 못했습니다. 아래에 링크가 있으면 열어 허용한 뒤 다시 실행해 주세요.')
+        print(output.strip())
 
 
 def ollama_up():
