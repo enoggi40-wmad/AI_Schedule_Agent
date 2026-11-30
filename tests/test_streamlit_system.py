@@ -14,6 +14,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+
+os.environ["AI_SCHEDULE_NO_LOGIN"] = "1"  # the login gate has its own test
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]

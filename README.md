@@ -25,7 +25,7 @@
 
 ## Windows 설치 및 실행
 
-현재 체크아웃에서 [데스크톱 실행 파일](Start_AI_Schedule_Agent_Desktop.bat)을 더블클릭하면 같은 폴더의 `app.py`가 열린다. Python과 Streamlit이 설치된 환경이 필요하다.
+서버 PC에서 [Start_Server.bat](Start_Server.bat)을 더블클릭하면 `git pull` 후 같은 폴더의 `app.py`가 `http://127.0.0.1:8506`에서 실행된다. 브라우저는 자동으로 열리지 않으며, `.streamlit/secrets.toml`에 12자 이상의 `app_password`가 있어야 로그인할 수 있다. Python과 Streamlit이 설치된 환경이 필요하다.
 
 AI 채팅에서 기존 TODO 이름을 지정해 “프로젝트 제출에 기획, 개발, 테스트, 보고서 작성 추가해줘”라고 입력하고 **승인**을 누른다. 이어 “그중 기획이랑 개발 완료해줘”를 승인하면 Quest Log에 **2/4 · 50%**가 표시된다. “프로젝트 제출 노트: 발표 전에 자료 확인”도 승인 후 저장된다. 해당 날짜에 회차가 없는 TODO는 Quest Log의 **다른 TODO 확인**에서 선택할 수 있다.
 

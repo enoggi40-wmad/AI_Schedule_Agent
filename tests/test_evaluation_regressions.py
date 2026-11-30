@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "evaluation_pilot")]
-os.environ.update(TODO_AGENT_DB_PATH=":memory:", TODO_AGENT_DEBUG="0")
+os.environ.update(TODO_AGENT_DB_PATH=":memory:", TODO_AGENT_DEBUG="0", AI_SCHEDULE_NO_LOGIN="1")
 
 from evaluate_100 import grade_turn, protocol, snapshot, verify_database
 from pilot_compare import now_korea

@@ -7,12 +7,14 @@ import html
 from uuid import uuid4
 
 import streamlit as st
+from auth import require_login
 from agent import api as agent
 from agent import todo_editor
 from services.calendar import format_session_interval
 from services.todo_details import checklist, progress_label
 
 st.set_page_config(page_title='AI Personal Schedule Agent', page_icon='📅', layout='wide')
+require_login()
 # Visual tokens follow the Figma "AI Agent - Mobile UI" draft; .streamlit/config.toml sets the dark base theme.
 st.markdown("""<style>
 :root {--ui-card:#1e222b;--ui-card-2:#262b36;--ui-line:#2e3442;--ui-text:#e6e9f0;--ui-muted:#8b93a3;

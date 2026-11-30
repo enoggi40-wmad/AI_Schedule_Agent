@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.update(TODO_AGENT_DB_PATH=":memory:", TODO_AGENT_DEBUG="0")
+os.environ.update(TODO_AGENT_DB_PATH=":memory:", TODO_AGENT_DEBUG="0", AI_SCHEDULE_NO_LOGIN="1")
 
 from streamlit.testing.v1 import AppTest
 from agent import api, controller
