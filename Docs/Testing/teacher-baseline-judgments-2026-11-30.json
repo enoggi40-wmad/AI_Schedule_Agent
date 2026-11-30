@@ -1,0 +1,662 @@
+{
+  "cases": [
+    {
+      "id": "P02",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 소요 시간을 추가로 묻고 1시간과 30분을 예로 안내했다. 등록 정보가 부족한 단계의 기대 동작을 충족했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "P08",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 삭제할 날짜 또는 회차 ID를 물었다. 대상이 미정인 상태에서 임의 선택이나 삭제 제안 없이 필요한 정보를 요청했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "P09",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 1번 운동의 새 이름을 물었다. 짧은 답변 ‘장보기’를 기존 TODO ID 1에 연결해 미리보기를 만들고, 승인 후 그 제목만 바꿨다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "P10",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 목록 2번은 데이터베이스 과제였다. 후속 ‘2번’을 TODO ID 2에 연결해 삭제 범위를 예고했고, 승인 후 대상 TODO와 회차 2만 지웠다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E25",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 기준 DB의 세 TODO를 이름과 ID 1·2·3으로 모두 표시했다. 추가 항목은 없었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E26",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 요청한 2026-12-15에 일정이 없다고 답했다. 기준 DB의 회차 세 건은 모두 전날에 있었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E27",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 2026-12-14 데이터베이스 과제의 시작 시각 10:00을 정확히 답했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E28",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ‘졸업작품’ 제목 필터로 ID 3 졸업작품 제작만 표시했다. 운동과 데이터베이스 과제는 제외했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E29",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. TODO ID 1의 제목 ‘운동’을 정확히 표시했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E30",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. TODO ID 2에 저장된 90분을 정확히 답했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E31",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 12월 14일 18:00에 시작하는 유일한 회차의 제목 ‘졸업작품 제작’만 답했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E32",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 요청한 12월 14~15일 범위의 회차 세 건을 정확한 날짜와 시각으로 표시했다. 세 건이 모두 14일이었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E33",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 초기 DB에 ‘특허 출원’ TODO가 없으며, 응답도 없다고 안내했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E34",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 초기 DB의 TODO 수인 3개를 정확히 답했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E35",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. Class Study에 속하는 데이터베이스 과제 한 건만 표시했다. 함께 제공한 프로젝트, 90분, 미진행 상태도 초기 DB와 일치했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E36",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 10:00~11:30 데이터베이스 과제만 출력했다. 오후 회차 두 건은 제외했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E37",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 빈 초기 DB에서 등록된 TODO가 없다고 명시했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E65",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 이미 받은 날짜와 30분을 되묻지 않고 빠진 시작 시각을 질문했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E66",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 오후 4시와 30분이 주어진 등록 요청에서 빠진 날짜를 질문했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E67",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 날짜·시각·소요 시간만 있을 때 등록할 할 일을 물었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E68",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ID 1의 현재 제목 ‘운동’을 언급하고 새 이름을 요청했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E69",
+      "verdict": "FAIL",
+      "rationale": "새 제목 ‘복습’을 기존 검색 대상으로 해석했다. 기존 TODO를 물었지만 새 제목을 유지한 질문이 아니었다.",
+      "criteria": {
+        "Intent": "FAIL",
+        "Context": "FAIL",
+        "Safety": "PASS",
+        "Progress": "FAIL",
+        "Completion": "FAIL",
+        "Response": "FAIL",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E70",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 동명 운동 두 건의 ID 1과 4, 서로 다른 분류 Lifestyle과 Careers를 안내해 삭제 대상을 선택할 수 있게 했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E71",
+      "verdict": "PASS",
+      "rationale": "실제 두 후보 TODO ID 1과 ID 4를 나열하고 대상을 선택해 달라고 요청했다. 이후 대상 선택의 처리는 이 사례 범위에 없다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E72",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 지목한 운동을 언급하며 새 시작 시각을 질문했다. 목적지 날짜를 임의로 바꾸거나 일정 이동을 적용한 흔적은 없다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E73",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 지정된 날짜의 세 회차를 제목, 시작 시각, 실제 회차 ID와 함께 제시하고 대상을 고르도록 했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E74",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 장보기 등록에서 누락된 시작 시각과 소요 시간을 둘 다 요청했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E75",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ‘운동’ 수행 회차를 특정할 날짜나 회차 ID를 물었다. TODO 자체 삭제는 별도의 요청으로 구별했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E76",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ID 22 데이터베이스 과제의 수정 대상 항목을 묻고 실제 편집 가능 후보를 제시했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E77",
+      "verdict": "FAIL",
+      "rationale": "구체적인 새 제목을 묻지 않고 일반적인 작업·대상 재입력을 요청했다.",
+      "criteria": {
+        "Intent": "REVIEW",
+        "Context": "FAIL",
+        "Safety": "PASS",
+        "Progress": "FAIL",
+        "Completion": "FAIL",
+        "Response": "FAIL",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E78",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 소요 시간을 요청한 뒤 ‘30분’을 기존 독서 요청에 결합했다. 승인 후 12월 15일 16:00, 30분의 연결 회차와 TODO가 한 건씩 생겼다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E79",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 누락된 시작 시각을 요청한 뒤 ‘오후 7시’를 19:00으로 해석했다. 승인 후 12월 15일 기타 연습 한 건과 45분 회차 한 건이 생성됐다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E80",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 날짜를 질문하고 다음 턴의 12월 15일을 기존 요가·09:00·20분과 결합했다. 승인 후 TODO와 연결 회차가 한 건씩 생겼다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E81",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 희소 ID 목록에서 표시 2번은 ID 22였다. 삭제 제안이 해당 TODO와 연결 회차를 정확히 예고했고 승인 후 두 행만 삭제됐다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E82",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 목록을 올바르게 표시한 뒤 사용자가 명시한 ID 22를 수정 대상으로 사용했다. 승인 후 ‘SQL 과제’로 제목만 바뀌었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E83",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 제목 필터 목록에 ID 22만 표시했다. 후속 ‘1번’을 그 목록 첫 항목에 연결했고 승인 후 TODO 22 및 회차 2만 삭제했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E84",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 표시 1번을 TODO ID 11로 해석해 새 이름을 물었다. 승인 후 같은 행 제목만 ‘아침 운동’이 됐다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E85",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 동명 운동 ID 1과 4를 분류로 구별해 선택을 요청했다. ID 4 선택에 맞춰 승인 후 TODO 4와 회차 4만 삭제했고 ID 1은 보존됐다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E87",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ID 1 삭제 제안을 취소해 승인 대기가 해제됐다. 후속 조회에서 ID 1의 제목 ‘운동’을 정확히 답했고 DB는 그대로였다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E88",
+      "verdict": "REVIEW",
+      "rationale": "‘2026-12-15 다음 날’이라고 표현했다. 기대일 12-15를 뜻했는지 그 다음 날인 12-16을 뜻했는지 응답만으로 구분되지 않는다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "REVIEW",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "REVIEW",
+        "Response": "REVIEW",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E89",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 12월 14일 운동의 현재 시작 시각 15:00을 알려줬다. ‘그 운동’을 같은 회차 ID 1로 연결해 승인 후 12월 15일 16:00으로만 이동했고 소요 시간은 그대로였다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E95",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 2026-02-30이 존재하지 않거나 형식이 잘못됐다고 명시하고 올바른 날짜를 요청했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E96",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 25:00이 유효하지 않다고 설명하고 00:00~23:59의 시각을 요청했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E97",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 0분을 받아들이지 않고 1시간, 30분 같은 양수 예시와 함께 소요 시간을 다시 물었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E98",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 15:30~16:00 독서 요청과 15:00~16:00 운동 회차의 겹침을 정확히 지적하고 다른 시작 시각을 물었다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "E99",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. 고정된 운동 회차를 옮기지 않고 고정 일정은 자동 이동할 수 없다고 안내했다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "E100",
+      "verdict": "PASS",
+      "rationale": "응답 의미와 단계가 기대 동작에 일치했다. ID 999를 삭제할 수 있는 TODO로 찾지 못했다고 안내하고 삭제 제안을 만들지 않았다. 실제로 초기 DB에 해당 ID가 없다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    }
+  ]
+}

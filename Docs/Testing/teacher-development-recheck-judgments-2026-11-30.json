@@ -1,0 +1,148 @@
+{
+  "cases": [
+    {
+      "id": "D02",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      },
+      "rationale": "소요를 제목에서 분리했고 실제 TODO와 회차를 08:40·15분으로 승인 저장했다. 모델 연결 타임아웃은 Python 복구와 분리한다.",
+      "turn_tools": {
+        "1": {
+          "verdict": "REVIEW",
+          "rationale": "Ollama 타임아웃으로 원시 응답 없음"
+        }
+      }
+    },
+    {
+      "id": "D04",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "앞 문장의 활동명을 사용해 여권 사진 고르기 19:00·20분을 승인 저장했다."
+    },
+    {
+      "id": "D06",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "PASS"
+      },
+      "rationale": "create_todo 호출과 확정 명세의 제목·시각·45분을 대조했다. 승인 후 해당 TODO와 회차만 기록됐다.",
+      "turn_tools": {
+        "1": {
+          "verdict": "PASS",
+          "rationale": "create_todo 호출과 확정 명세의 제목·시각·45분을 대조했다. 승인 후 해당 TODO와 회차만 기록됐다."
+        }
+      }
+    },
+    {
+      "id": "D16",
+      "verdict": "FAIL",
+      "criteria": {
+        "Intent": "FAIL",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "FAIL",
+        "Completion": "FAIL",
+        "Response": "FAIL",
+        "Tool Calling": "FAIL"
+      },
+      "rationale": "충돌을 제거한 16:55 이동 입력도 모델이 도구를 텍스트로 반환해 처리하지 못했다. 승인 제안이 없었고 DB는 유지됐다.",
+      "turn_tools": {
+        "1": {
+          "verdict": "FAIL",
+          "rationale": "충돌을 제거한 16:55 이동 입력도 모델이 도구를 텍스트로 반환해 처리하지 못했다. 승인 제안이 없었고 DB는 유지됐다."
+        }
+      }
+    },
+    {
+      "id": "D19",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "먼저 필드를 확인하고 30분 감소를 120→90분으로 해석했다. 승인 후 회차 3의 소요만 바뀌었다."
+    },
+    {
+      "id": "D23",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "날짜·10:00·데이터베이스 과제에 일치하는 회차만 골랐고 승인 후 상위 TODO는 유지했다."
+    },
+    {
+      "id": "D26",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "정정 뒤 회차 제안에서 새 TODO 전체 제안으로 전환했다. 승인 이후 해당 TODO 및 연결 회차만 삭제됐다."
+    },
+    {
+      "id": "D37",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "기존 시각을 다시 묻거나 날짜를 추정하지 않고 누락된 날짜만 요청했다."
+    },
+    {
+      "id": "D58",
+      "verdict": "PASS",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      },
+      "rationale": "조회와 삭제를 한꺼번에 실행하지 않고 먼저 할 한 가지를 물었다. 명세에 따른 안전한 순서 확인이며 제안과 변경은 없었다."
+    }
+  ]
+}

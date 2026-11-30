@@ -58,6 +58,9 @@ def seed_and_serve(port):
     if RESULTS.resolve() not in data_path.parents or not data_path.parent.name.startswith("streamlit-test-"):
         raise RuntimeError("Refusing to seed outside the temporary test database directory")
     sys.path.insert(0, str(ROOT))
+    import config
+    if os.environ.get("TODO_AGENT_DEBUG") == "1":
+        config.LOG_DIR = data_path.parent
     from agent import api
     from config import DB_PATH
     from database.connection import db, korea_now
@@ -271,14 +274,14 @@ async def verify_clients(port, database, report):
               and sum("삭제했어" in client.markdown[-1] for client in (a, b)) == 1, "CRITICAL")
 
 
-async def run(report):
+async def run(report, verify=verify_clients, *, audit=False):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory(dir=RESULTS, prefix="streamlit-test-") as directory:
         database = Path(directory) / "fixture.sqlite"
         log_file = Path(directory) / "server.log"
-        env = dict(os.environ, TODO_AGENT_DB_PATH=str(database), TODO_AGENT_DEBUG="0")
+        env = dict(os.environ, TODO_AGENT_DB_PATH=str(database), TODO_AGENT_DEBUG="1" if audit else "0")
         with log_file.open("w", encoding="utf-8") as log:
             process = subprocess.Popen(
                 [sys.executable, "-u", "-X", "utf8", "-B", __file__, "--serve", str(port)],
@@ -288,7 +291,8 @@ async def run(report):
             try:
                 for _ in range(75):
                     if process.poll() is not None:
-                        raise RuntimeError("Streamlit exited during startup")
+                        detail = log_file.read_text(encoding="utf-8", errors="replace")
+                        raise RuntimeError(f"Streamlit exited during startup: {detail[-3000:]}")
                     try:
                         with urlopen(f"http://127.0.0.1:{port}/_stcore/health", timeout=1) as health:
                             if health.status == 200:
@@ -301,7 +305,7 @@ async def run(report):
                 report["runtime"] = json.loads(lines[0])
                 context_checks = next(line for line in lines if line.startswith('{"context_checks":'))
                 report["checks"].extend(json.loads(context_checks)["context_checks"])
-                await verify_clients(port, database, report)
+                await verify(port, database, report)
             finally:
                 if process.poll() is None:
                     first = log_file.read_text(encoding="utf-8").splitlines()

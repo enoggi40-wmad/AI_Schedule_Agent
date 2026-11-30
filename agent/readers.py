@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now, priority
 from services.legacy import active_todos, dateparse, session_collision, session_rows, timeparse
 from services.calendar import agent_open_calendar
+from services.todo_details import checklist, progress_label
 
 MAX_TOOL_ROUNDS = 7
 MAX_HISTORY_MESSAGES = 36
@@ -208,7 +209,14 @@ def _read_todo_details(a, ctx):
     sessions = session_rows(row['id'])
     ctx.last_session_ids = {r['id'] for r in sessions}
     ctx.last_session_id = sessions[0]['id'] if len(sessions) == 1 else None
-    return {'todo':_serialize_todo(row), 'sessions':[_serialize_session(s) for s in sessions[:100]],
+    details = _serialize_todo(row)
+    details['notes'] = row['notes'] or ''
+    try:
+        items = checklist(row)
+        details.update(subtasks=items, checklist_progress=progress_label(items))
+    except ValueError as exc:
+        details['checklist_error'] = str(exc)
+    return {'todo':details, 'sessions':[_serialize_session(s) for s in sessions[:100]],
             'total_sessions':len(sessions), 'truncated':len(sessions)>100}
 
 

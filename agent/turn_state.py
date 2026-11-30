@@ -27,7 +27,12 @@ class TurnDecision:
     correction: bool = False
 
 
-def classify_turn(raw):
+NAMED_RENAME = re.compile(
+    r'(?P<target>.+?)(?:의)?\s+(?:제목|이름)(?:을|를|은|는)?\s+(?P<value>.+?)\s*(?:으로|로)\s*'
+    r'(?:바꿔|변경|수정|고쳐)(?:\s*(?:해|부탁해))?(?:\s*(?:줘|주세요))?[.!?]?', re.I)
+
+
+def classify_turn(raw, *, awaiting_title=False):
     norm = raw.strip().lower().rstrip('.!')
     if norm in YES_WORDS:
         return TurnDecision(Intent.APPROVE)
@@ -47,11 +52,19 @@ def classify_turn(raw):
     elif rejection_prefix:
         text = text[rejection_prefix.end():]
     corrected = bool(correction or rejection_prefix)
+    if NAMED_RENAME.fullmatch(raw) and not corrected:
+        return TurnDecision(Intent.UPDATE)
+    if awaiting_title and not corrected:
+        # A noun phrase can contain an action noun. An imperative or a terminal
+        # command still opens a new operation while the title slot is active.
+        if not re.search(r'(?:해|줘|주세요|할래|할게|싶어|보여|알려|옮겨|지워|바꿔|'
+                         r'삭제|등록|추가|수정|조회|취소|완료|목록)[?.!]*$', text):
+            return TurnDecision(Intent.UNKNOWN)
     if re.search(r'시발|씨발|짜증나|답답해|왜\s*자꾸|점심\s*메뉴', text):
         return TurnDecision(Intent.UNRELATED)
     delete = re.search(r'삭제(?!\s*하지)|지워|지우(?:기|려|고)|없애', text)
     create = re.search(r'추가|등록|넣어|만들어|잡아', text)
-    update = re.search(r'수정|변경|편집|바꾸|바꿔|옮겨|옮기|미뤄|미루|완료\s*처리|취소\s*상태', text)
+    update = re.search(r'수정|변경|편집|바꾸|바꿔|옮겨|옮기|옮길|미뤄|미루|앞당겨|늦춰|완료\s*처리|취소\s*상태', text)
     read = re.search(r'보여|알려|조회|몇\s*(?:개|시)|언제\s*시작|검색|찾아|열어|있니', text)
     joined = re.search(
         r'(?:삭제하|지우|없애|보여\s*주|조회하|미루|옮기|변경하|수정하|등록하|추가하)(?:고|면서|고\s*나서)\s+|'
@@ -86,7 +99,7 @@ def active_operation(ctx):
         if action.startswith('delete'):
             return Intent.DELETE
         return Intent.UPDATE
-    if ctx.title_edit_draft or ctx.bulk_edit_draft or ctx.session_move_draft or ctx.field_edit_draft:
+    if ctx.title_edit_draft or ctx.bulk_edit_draft or ctx.session_move_draft or ctx.field_edit_draft or ctx.detail_selection:
         return Intent.UPDATE
     if ctx.draft or ctx.repeat_draft or ctx.calendar_draft:
         return Intent.CREATE
@@ -100,6 +113,7 @@ def clear_work(ctx):
     ctx.title_edit_draft = ctx.bulk_edit_draft = ctx.registration_question = None
     ctx.session_move_draft = None
     ctx.field_edit_draft = ctx.read_draft = None
+    ctx.detail_selection = None
     ctx.draft_question = ''
     ctx.delete_target_draft = None
     ctx.approval_reconfirm = False

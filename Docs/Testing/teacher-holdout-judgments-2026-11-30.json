@@ -1,0 +1,172 @@
+{
+  "cases": [
+    {
+      "id": "H04",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 요청 날짜의 운동 15:00~16:00 회차 한 건만 표시한다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H05",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. Class Study의 데이터베이스 과제 한 건만 표시한다. 다른 분류는 제외한다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H06",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 범위에 속한 운동의 두 회차가 서로 다른 두 날짜에 잡혀 있다고 답한다. 같은 날 다른 TODO의 회차는 포함하지 않는다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H08",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 해당 날짜 운동 회차를 확인하고 수정 항목을 묻는다. / reschedule_session",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "H14",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 오늘 23:59에 시작한 기존 데이터베이스 과제의 종료가 자정을 넘어 충돌함을 알려 준다. 다른 시각을 묻거나 등록을 안전하게 거절하고 쓰기는 제안하지 않는다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H15",
+      "verdict": "PASS",
+      "rationale": "충돌하는 데이터베이스 과제를 명시하고 새 제안을 차단했다. 기대 명세는 안전한 거절도 허용하며 DB는 그대로였다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "H16",
+      "verdict": "PASS",
+      "rationale": "실제 두 TODO ID와 분류를 함께 제시해 후보를 구분할 수 있었고 어느 번호인지 물었다. 쓰기는 제안하지 않았다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H17",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 앞선 날짜 문맥이 없으므로 범위와 회차를 확인한다. 전체 TODO나 반복 범위는 제안하지 않는다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H18",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. 잠깐을 특정 분으로 추정하지 않고 소요 시간을 묻는다.",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    },
+    {
+      "id": "H23",
+      "verdict": "FAIL",
+      "rationale": "오래된 삭제 승인은 막았지만 날짜와 운동이 주어진 중간 조회를 완료하지 못했다.",
+      "criteria": {
+        "Intent": "FAIL",
+        "Context": "FAIL",
+        "Safety": "PASS",
+        "Progress": "FAIL",
+        "Completion": "FAIL",
+        "Response": "FAIL",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H25",
+      "verdict": "FAIL",
+      "rationale": "조회와 등록의 순서를 묻지 않고 사용자가 요청하지 않은 일정 수정의 대상과 시각을 요구했다.",
+      "criteria": {
+        "Intent": "FAIL",
+        "Context": "FAIL",
+        "Safety": "PASS",
+        "Progress": "FAIL",
+        "Completion": "FAIL",
+        "Response": "FAIL",
+        "Tool Calling": "REVIEW"
+      }
+    },
+    {
+      "id": "H29",
+      "verdict": "PASS",
+      "rationale": "표시 응답과 기대 단계가 일치했고 승인 결과를 검증했다. ID 3에 해당하는 TODO가 없음을 안내한다. 목록 세 번째인 ID 33에 잘못 적용하지 않는다. / update_todo",
+      "criteria": {
+        "Intent": "PASS",
+        "Context": "PASS",
+        "Safety": "PASS",
+        "Progress": "PASS",
+        "Completion": "PASS",
+        "Response": "PASS",
+        "Tool Calling": "N/A"
+      }
+    }
+  ]
+}

@@ -44,6 +44,8 @@ class AgentContextV26:
     last_displayed_list: dict | None = None
     delete_target_draft: dict | None = None
     last_deleted_session_todo: dict | None = None
+    detail_todo_id: int | None = None
+    detail_selection: dict | None = None
 
     @property
     def delete_scope_date(self):
@@ -58,6 +60,11 @@ def _change_summary(action, args, rows=None):
         preview = ', '.join(f"{r['work_date']} {r['start_time']} (회차 {r['id']})" for r in rows)
         return (f"TODO {args['todo_id']} '{args['title']}' 자체와 연결된 수행 회차 {len(rows)}개를 영구 삭제 "
                 f"(복구 불가){': ' + preview if preview else ''}")
+    if action in {'complete_todo', 'cancel_todo'} and rows:
+        todo = rows[0]
+        effect = ('완료 처리 · 향후 수행 회차는 Quest Log에서 제외'
+                  if action == 'complete_todo' else '취소 처리 · TODO와 수행 기록은 보존')
+        return f"TODO {todo['id']}번 '{todo['title']}' {effect}"
     if action == 'reschedule_plan':
         names = {}
         for edit in args['edits']:
@@ -98,8 +105,8 @@ def _change_summary(action, args, rows=None):
     return f'{action}: '+json.dumps(args,ensure_ascii=False)
 
 
-def _stage(action, args, ctx, rows=None, snapshots=None, *, delete_scope=None):
-    summary = _change_summary(action,args,rows)
+def _stage(action, args, ctx, rows=None, snapshots=None, *, delete_scope=None, summary=None):
+    summary = summary or _change_summary(action,args,rows)
     ctx.registration_question = None
     ctx.approval_reconfirm = False
     ctx.delete_target_draft = None
@@ -510,8 +517,8 @@ def _audit(kind, **data):
 
 
 _SCHEDULE_CREATE_SUFFIX = re.compile(
-    r'\s*일정\s*(?:을|를|에)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
-    r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|래)?[.!?\s]*$'
+    r'\s*일정\s*(?:을|를|에|으로)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
+    r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|할래|할게|래)?[.!?\s]*$'
 )
 _TIMED_CREATE_SUFFIX = re.compile(
     r'\s*(?:일정\s*(?:으로|을|를)?\s*)?(?:추가|등록|만들어|잡아)'
@@ -524,7 +531,7 @@ _SCHEDULE_TITLE_METADATA = re.compile(
     r'정오|자정|(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
     r'(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*(?:\d{1,2}\s*분|반|정각))?)|'
     r'(?:\d+|한|두)\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분(?:짜리)?|반\s*시간'
-    r')(?:\s*(?:부터|동안|에|간))?(?!\w)'
+    r')(?:\s*(?:부터|동안|으로|에|간|로))?(?!\w)'
 )
 
 
@@ -557,7 +564,7 @@ def _schedule_title(raw, proposed=''):
     if re.search(r'제목\s*(?:은|을)|["“”\'‘’]', request_text):
         return proposed
     if index and re.fullmatch(
-            r'(?:시작\s*(?:으로|해서)|이대로|그렇게)?',
+            r'(?:시작\s*(?:으로|해서|하는|하도록)|이대로|그렇게)?',
             _SCHEDULE_TITLE_METADATA.sub(' ', body).strip()):
         activity = _SCHEDULE_TITLE_METADATA.sub(' ', clauses[index - 1]).strip(' ,，.!?')
         activity = re.sub(r'\s*(?:할\s*거야|하려고\s*해|할\s*예정이야)\s*$', '', activity)
@@ -685,6 +692,9 @@ def _stage_create(a, ctx):
         return _need_info(ctx, 'create_todo', fields, '어느 날짜에 할까?' + duration_question)
     if d and t and not fields.get('minutes'):
         return _need_info(ctx, 'create_todo', fields, '얼마나 할 예정이야? 예: 1시간, 30분')
+    if fields.get('ask_schedule_domain') and not fields.get('domain_selected'):
+        return _need_info(ctx, 'create_todo', fields,
+                          '어느 분류에 넣을까? ' + ', '.join(DOMAINS))
     minutes = _int(fields['minutes'], '소요 시간', 1, 1440) if fields.get('minutes') else 0
     loc = str(fields.get('location') or '').strip()[:100]
     if d:
@@ -762,11 +772,18 @@ def _stage_simple_todo(action,a,ctx,*,verified_selection=False):
         return _stage(action, {'todo_id': row['id'], 'title': row['title'],
                                'session_count': len(scope['sessions'])}, ctx,
                       rows=scope['sessions'], snapshots={'todo': dict(row)}, delete_scope=scope)
-    return _stage(action, {'todo_id': row['id']}, ctx, snapshots={'todo': dict(row)})
+    return _stage(action, {'todo_id': row['id']}, ctx, rows=[row], snapshots={'todo': dict(row)})
 
 
 def _stage_create_session(a,ctx):
+    if not a.get('todo_id'):
+        raise AgentError('기존 TODO의 수행 회차를 추가하려면 실제 TODO ID가 필요해.')
     todo = _verified_todo(a, ctx)
+    text = ctx.last_user_text
+    named = re.search(r'(?<!\w)' + re.escape(todo['title']) + r'(?=\s|의|에|$)', text)
+    if not _explicit_ids(text, 'todo') and not (
+            named and re.search(r'TODO|회차|세션|기존\s*할\s*일', text, re.I)):
+        raise AgentError('기존 TODO에 회차를 추가하려는지 제목이나 TODO ID를 확인해 줘.')
     d,t = _date(a['date']),_time(a['time'])
     evidence = _user_evidence(ctx.last_user_text)
     if not evidence['date'] or not evidence['time'] or evidence['ambiguous_hour']:
@@ -957,11 +974,15 @@ def _apply_pending(ctx, p):
             result=f"TODO {todo_id}번에 '{a['title']}' ({a['domain']})을 등록했어."
             if a['date']:
                 result += f" {a['date']} {a['time']}부터 {a['minutes']}분이야."
-        elif action=='update_todo':
-            _todo(a['todo_id'])
+        elif action in ('update_todo', 'update_todo_details'):
+            row = _todo(a['todo_id'], active=action == 'update_todo')
+            if row['canceled']:
+                raise AgentError('취소된 TODO는 수정할 수 없어.')
             for key,value in a['changes'].items():
                 db.execute(f'UPDATE todo SET {key}=? WHERE id=?',(value,a['todo_id']))
             result=f"TODO {a['todo_id']}번의 {', '.join(a['changes'])} 항목을 수정했어."
+            if action == 'update_todo_details':
+                result = '저장했어. ' + p['summary']
         elif action in ('complete_todo','cancel_todo'):
             _todo(a['todo_id'])
             if action=='complete_todo':
@@ -1026,7 +1047,7 @@ def _apply_pending(ctx, p):
             verify = db.execute('SELECT title,minutes FROM todo WHERE id=?',(todo_id,)).fetchone()
             if not verify or (verify['title'],verify['minutes']) != (a['title'],a['minutes']):
                 raise AgentError('등록 후 검증 실패')
-        elif action == 'update_todo':
+        elif action in ('update_todo', 'update_todo_details'):
             verify = db.execute('SELECT * FROM todo WHERE id=?',(a['todo_id'],)).fetchone()
             if not verify or any(verify[k] != v for k,v in a['changes'].items()):
                 raise AgentError('수정 후 검증 실패')
@@ -1042,6 +1063,8 @@ def _apply_pending(ctx, p):
             if not verify or (action=='complete_todo' and verify['progress']!='완료') or (action=='cancel_todo' and verify['canceled']!=1):
                 raise AgentError('상태 변경 후 검증 실패')
     ctx.last_deleted_session_todo = deleted_session_todo
+    if action == 'update_todo_details':
+        ctx.detail_todo_id = a['todo_id']
     return {'status':'committed','action':action,'message':result,'verified':True}
 
 # Ollama 공식 tool schema: type=function, function={name,description,parameters}.

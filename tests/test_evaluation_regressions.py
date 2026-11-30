@@ -259,7 +259,9 @@ def main():
     assert turn("문헌 검토 일정 추가해줘", ctx, fallback)["status"] == "needs_information"
     assert "몇 시" in turn(next_day, ctx)["question"]
     assert "얼마나" in turn("오전 8시", ctx)["question"]
-    assert turn("20분", ctx)["status"] == "awaiting_user_approval"
+    assert "어느 분류" in turn("20분", ctx)["question"]
+    assert ctx.pending is None and snapshot(db) == initial
+    assert turn("Lifestyle", ctx)["status"] == "awaiting_user_approval"
     assert {key: ctx.pending["args"][key] for key in ("title", "date", "time", "minutes")} == {
         "title": "문헌 검토", "date": next_day, "time": "08:00", "minutes": 20,
     }

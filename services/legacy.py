@@ -9,6 +9,7 @@ import sqlite3
 import os
 from datetime import datetime, timezone, date, timedelta, time
 from pathlib import Path
+from services.todo_details import checklist_changes
 import urllib.request
 import urllib.error
 from database.connection import db, DB_LOCK, DOMAINS, DOMAIN_PRIORITY, STATES, PATTERNS, WEEKDAY_NAMES, MODEL, OLLAMA_URL, korea_now, priority
@@ -590,22 +591,11 @@ def select():
 
 
 def save_subtasks(todo, subtasks):
-    # 세부 관리 활성화 여부는 사용자가 결정한다.
-    # 남아 있는 세부 작업의 상태를 기준으로 전체 상태를 다시 계산한다.
-    if subtasks:
-        states = [item['progress'] for item in subtasks]
-        progress = ('완료' if all(state == '완료' for state in states)
-                    else '미진행' if all(state == '미진행' for state in states)
-                    else '진행 중')
-        detail, complexity = 1, '복잡한 TODO'
-    else:
-        progress = todo['progress']
-        detail, complexity = (1, '복잡한 TODO') if todo['detail'] else (0, '단순한 TODO')
-    db.execute("UPDATE todo SET subtasks=?, progress=?, detail=?, complexity=? WHERE id=?",
-               (json.dumps(subtasks, ensure_ascii=False), progress,
-                detail, complexity, todo['id']))
+    values = checklist_changes(todo, subtasks)
+    db.execute("UPDATE todo SET subtasks=:subtasks, progress=:progress, detail=:detail, "
+               "complexity=:complexity WHERE id=:id", values | {'id': todo['id']})
     db.commit()
-    print(f'저장 완료! 전체 진행 상태: {progress}')
+    print(f"저장 완료! 전체 진행 상태: {values['progress']}")
     if not subtasks and todo['detail']:
         print('세부 작업이 0개야. 세부 관리 기능은 계속 활성화돼 있어.')
 

@@ -10,7 +10,7 @@ _NUMBER = r'(?:\d+|열한|열두|다섯|여섯|일곱|여덟|아홉|한|두|세|
 _DURATION = re.compile(
     rf'(?:(?P<hour>{_NUMBER})\s*시간(?:\s*(?:(?P<minute>\d+)\s*분|(?P<half>반)))?'
     r'|(?P<minutes>\d+)\s*분|(?P<half_hour>반)\s*시간)')
-_RELATIVE = re.compile(r'(?P<amount>.+?)\s*(?P<direction>늘려|줄여|더\s*길게|더\s*짧게)')
+_RELATIVE = re.compile(r'(?P<amount>.+?)\s*(?:만큼|만)?\s*(?P<direction>늘려|줄여|더\s*길게|더\s*짧게)')
 _SHIFT = re.compile(r'(?P<amount>.+?)\s*(?P<direction>뒤로\s*미뤄|미뤄|늦춰|앞으로\s*당겨|앞당겨|당겨)')
 
 
