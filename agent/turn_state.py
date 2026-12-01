@@ -40,6 +40,10 @@ def classify_turn(raw, *, awaiting_title=False):
             r'(?:아니(?:요)?\s*[,，]?\s*|그거\s*)?(?:취소해(?:줘)?|취소|삭제하지\s*마|승인\s*안\s*할게\s*[.,]?\s*취소해(?:줘)?)', norm):
         return TurnDecision(Intent.CANCEL)
     text = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' 이름값 ', norm)
+    if re.fullmatch(r'(?:(?:아니|잠깐|방금)\s*[,，]?\s*)?(?:방금\s*)?(?:삭제|수정|등록|이동|변경)'
+                    r'(?:\s*(?:요청|제안))?(?:은|는|을|를)?\s*'
+                    r'(?:안\s*할게(?:요)?[.! ,，]+)?취소(?:해\s*(?:줘|주세요))?', text):
+        return TurnDecision(Intent.CANCEL)
     if re.search(r'취소\s*(?:하고|할래|할게|해\s*줘)', text) and re.search(
             r'아까|방금|이전|그거|말한\s*거|제안|요청', text):
         return TurnDecision(Intent.CANCEL, True)
@@ -78,7 +82,7 @@ def classify_turn(raw, *, awaiting_title=False):
             return TurnDecision(Intent.READ, corrected)
     if delete:
         return TurnDecision(Intent.DELETE, corrected)
-    if (update or re.search(r'(?:으로|로)\s*해\s*줘', text)) and re.search(
+    if not create and (update or re.search(r'(?:으로|로)\s*해\s*줘', text)) and re.search(
             r'제목|이름|분류|영역|카테고리|날짜|시각|시간|소요|class study|careers|lifestyle|relationship', text) and not re.search(
             r'TODO\s*ID|회차|(?:그\s+.+?(?:을|를))|일정을\s*(?:옮겨|미뤄)', text, re.I):
         return TurnDecision(Intent.REVISE, corrected)

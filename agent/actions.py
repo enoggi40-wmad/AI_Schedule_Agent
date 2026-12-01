@@ -10,7 +10,7 @@ from config import LOG_DIR
 from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now
 from services.legacy import dateparse, session_collision, session_rows, session_valid, timeparse
 from services.calendar import format_session_interval
-from agent.time_values import extract_duration
+from agent.time_values import HOUR_NUMBER, MINUTE_NUMBER, clock_value, extract_duration
 from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _explicit_ids, _LEADING_LIST_POSITION)
 
 @dataclass
@@ -402,7 +402,7 @@ def _user_evidence(raw):
     tm = re.search(
         clock + r'|정오|자정|'
         r'(?<!\d)(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
-        r'\d+\s*시(?!간)(?:\s*(?:\d+\s*분|반))?', raw)
+        rf'(?:\d+|(?<![가-힣]){HOUR_NUMBER})\s*시(?!간)(?:\s*(?:\d+\s*분|반))?', raw)
     # 시간 표현과 소요 시간(2시간)을 혼동하지 않는다.
     time_value = ''
     ambiguous_hour = None
@@ -418,7 +418,7 @@ def _user_evidence(raw):
             normalized = re.sub(r'(\d)\s+분', r'\1분', normalized)
             if ':' in normalized:
                 normalized = re.sub(r'\s+', '', normalized)
-            time_value = {'정오': '12:00', '자정': '00:00'}.get(normalized) or timeparse(normalized)
+            time_value = clock_value(normalized) or timeparse(normalized)
             invalid_time = invalid_time or not time_value
     duration = extract_duration(raw[:tm.start()] + ' ' + raw[tm.end():] if tm else raw)
     # Capture complete numeric tokens, including malformed ones, before normalizing.
@@ -523,7 +523,7 @@ def _audit(kind, **data):
 
 _SCHEDULE_CREATE_SUFFIX = re.compile(
     r'\s*일정\s*(?:을|를|에|으로)?\s*(?:추가|등록|넣어|만들|생성|잡아)'
-    r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|할래|할게|래)?[.!?\s]*$'
+    r'\s*(?:해|어|아|해\s*줄|해\s*주실)?\s*(?:줘|주세요|줘요|할래|할게|래|줄래)?[.!?\s]*$'
 )
 _TIMED_CREATE_SUFFIX = re.compile(
     r'\s*(?:일정\s*(?:으로|을|를)?\s*)?(?:추가|등록|만들어|잡아)'
@@ -534,8 +534,8 @@ _SCHEDULE_TITLE_METADATA = re.compile(
     r'\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|'
     r'(?:(?:이번|다음)\s*주\s*)?[월화수목금토일]요일|오늘|내일|모레|'
     r'정오|자정|(?:(?:오전|오후|아침|저녁|밤|낮)\s*)?'
-    r'(?:\d{1,2}\s*:\s*\d{2}|\d{1,2}\s*시(?!간)(?:\s*(?:\d{1,2}\s*분|반|정각))?)|'
-    r'(?:\d+|한|두)\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분(?:짜리)?|반\s*시간'
+    rf'(?:\d{{1,2}}\s*:\s*\d{{2}}|{HOUR_NUMBER}\s*시(?!간)(?:\s*(?:\d{{1,2}}\s*분|반|정각))?)|'
+    rf'{HOUR_NUMBER}\s*시간(?:\s*(?:{MINUTE_NUMBER}\s*분|반))?|{MINUTE_NUMBER}\s*분(?:짜리)?|반\s*시간'
     r')(?:\s*(?:부터|동안|으로|에|간|로))?(?!\w)'
 )
 
@@ -543,6 +543,12 @@ _SCHEDULE_TITLE_METADATA = re.compile(
 def _schedule_title(raw, proposed=''):
     """Extract a title from the registration clause and its supporting text."""
     quotes = r'"([^"]+)"|“([^”]+)”|\'([^\']+)\'|‘([^’]+)’'
+    named = re.search(r'(?:제목|이름)(?:은|는|을|를)?\s*[:：]?\s*(?:' + quotes + ')', raw)
+    if named and re.search(r'추가|등록|넣어|잡아', raw[:named.start()] + raw[named.end():]):
+        return next(value for value in named.groups() if value)
+    # A date correction may restate the complete request, including its new title.
+    raw = re.sub(r'^(?:날짜|일시)(?:는|를)\s*(?=\d{4}[-/.])', '', raw)
+    raw = re.sub(r'(추가|등록)(?:로|으로)\s*(?:고칠게|정정할게|변경할게)[.!]?$', r'\1해줘', raw)
     clauses = re.split(r'(?<=[.!?])\s+', raw)
     requests = []
     for index, clause in enumerate(clauses):
@@ -555,6 +561,13 @@ def _schedule_title(raw, proposed=''):
         return proposed
     index, end = requests[0]
     body = clauses[index][:end].strip()
+    marker = _SCHEDULE_TITLE_METADATA.search(body)
+    if marker and not _SCHEDULE_TITLE_METADATA.sub('', body[marker.start():]).strip():
+        subject = body[:marker.start()].rstrip()
+        if len(subject) >= 2 and '가' <= subject[-2] <= '힣':
+            particle = '을' if (ord(subject[-2]) - ord('가')) % 28 else '를'
+            if subject.endswith(particle):
+                return subject[:-1]
     request_text = ' '.join([*clauses[:index], body])
     explicit = re.search(r'(?:^|[\s,，])제목\s*[:：]\s*(.+)', request_text)
     if explicit:

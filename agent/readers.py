@@ -12,7 +12,8 @@ MAX_TOOL_ROUNDS = 7
 MAX_HISTORY_MESSAGES = 36
 MAX_RANGE_DAYS = 366
 MAX_BULK_DELETE = 250
-YES_WORDS = {'응', '네', '예', '좋아', '확인', '승인', 'y', 'yes', '그래', '진행해'}
+YES_WORDS = {'응', '네', '예', '좋아', '확인', '승인', '승인할게', '승인할게요', '승인합니다',
+             'y', 'yes', '그래', '진행해'}
 NO_WORDS = {'아니', '취소', '아니요', '안돼', 'n', 'no', '그만', '하지마', '중단'}
 
 

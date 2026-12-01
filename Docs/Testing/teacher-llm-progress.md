@@ -1,5 +1,13 @@
 # Teacher LLM 평가 진행 기록
 
+## 2026-12-01 자연어 실패 16개 후속 검증
+
+- 수정 전 기준은 같은 날 커밋 `e07fd73`의 54 PASS·16 FAIL이다. [직전 판정 및 D66 시간 초과 재검](../../evaluation_pilot/results/development-20261201-e07fd73/report.md)
+- 승인 표현, 명령과 제목의 경계, 삭제 범위·목록 번호, 직전 제안 정정, 한글 시각·분 입력을 수정했다. [표적 16개](../../evaluation_pilot/results/nlp-fixes-20261201/targeted/results.json) · [취소 및 정정 5개 재검](../../evaluation_pilot/results/nlp-fixes-20261201/targeted-confirm/results.json)
+- 첫 전체 실행의 의미 판정은 68 PASS·2 FAIL이었다. D48 날짜별 조회와 D69 이름이 명시된 불확실한 등록 요청을 보완하고 두 대화에서 기대 응답과 DB 무변경을 확인했다. [첫 70개](../../evaluation_pilot/results/nlp-fixes-20261201/development/results.json) · [두 대화 재검](../../evaluation_pilot/results/nlp-fixes-20261201/read-intake-confirm/results.json)
+- 두 번째 전체 실행은 69 PASS·1 FAIL이었다. D40에서 회차를 지우려는 요청의 제목을 다시 묻던 경로를 보완했다. [두 번째 전체 실행](../../evaluation_pilot/results/nlp-fixes-20261201/final-70/results.json) · [선택·조회 5개 재검](../../evaluation_pilot/results/nlp-fixes-20261201/selection-confirm/results.json)
+- **COMPLETED**. 마지막 동결 후보에서 개발 70/70 의미 판정 PASS, 승인 전 변경 0건, 승인 38/38건 기대 DB 일치, Streamlit 28/28 PASS였다. 앱·시간 처리 등 생산 코드 5개 파일과 별도 회귀 테스트를 변경했다. 요청된 개발 세트의 미완료 항목은 없다. 상태 전환 검사의 별도 REVIEW 및 홀드아웃 검증 범위는 보고서에 남겼다. [최종 보고서](nlp-regression-2026-12-01.md) · [ID별 비교](../../evaluation_pilot/results/nlp-fixes-20261201/comparison.json) · [최종 동결 소스 및 실행](../../evaluation_pilot/results/nlp-fixes-20261201/verified-70/results.json)
+
 ## 후속 개발 체크포인트
 
 - 작업 트리 `C:\Users\wj100\AI_Schedule_Agent`에서 원본 보고서와 JSON·CSV를 확인했다. 후속 결과는 `evaluation_pilot/results/detail-followup-20261130/`에 저장한다.

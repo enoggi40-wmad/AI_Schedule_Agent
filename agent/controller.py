@@ -17,8 +17,8 @@ from agent.actions import (_SCHEDULE_TITLE_METADATA, _audit_unchanged_registrati
 from agent.readers import _date, _snapshot, _explicit_ids
 from agent.turn_state import NAMED_RENAME, Intent, active_operation, classify_turn, clear_work, tool_matches_intent
 from agent.field_edit import FIELDS, SUPPORTED, explicit_field_label, field_value, parse_field_changes, split_edit_answer
-from agent.actions import _stage_session_fields
-from agent.time_values import clock_value, shifted_start
+from agent.actions import _stage_scoped_sessions, _stage_session_fields
+from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent.todo_details import detail_turn
 def _str(description):
     return {'type':'string','description':description}
@@ -467,7 +467,8 @@ def _start_repeat(raw,ctx):
     if not re.search(r'일정|운동|반복|매일|공부|회의|독서|산책',raw):
         return None
     bounds, (start, end) = r
-    title_text = re.sub(r'\b(?:매일|날마다|하루마다)\b', ' ', raw[:start] + ' ' + raw[end:]).strip()
+    title_text = re.sub(r'\b(?:매일|날마다|하루마다)\b|(?<!\S)반복\s+(?=일정\s*(?:등록|추가))',
+                        ' ', raw[:start] + ' ' + raw[end:]).strip()
     title = _schedule_title(title_text) or _user_title(title_text)
     evidence=_user_evidence(raw)
     d={'start_date':bounds[0],'end_date':bounds[1], 'title':title,
@@ -692,6 +693,42 @@ def _registration_turn(raw, ctx, evidence):
     return _reply(ctx, 'needs_information',
                   '기존 등록 제안은 보관했어. 바꿀 제목, 분류, 날짜, 시작 시각 또는 소요 시간을 알려줘. '
                   '기존 제안을 다시 보려면 “응”이라고 말해줘.')
+
+
+def _correct_proposed_time(text, ctx):
+    """A replacement of a quoted coordinate refers only to the currently staged item."""
+    pending = ctx.pending
+    if not pending or pending['action'] not in {'create_todo', 'reschedule_session'}:
+        return None
+    match = re.fullmatch(
+        r'(?:아니(?:요)?\s*[,，]\s*)?(?:(?:시작\s*시각|시간|소요\s*시간|길이)(?:는|은)?\s*)?'
+        r'(.+?)\s*말고\s*(.+?)(?:으로|로)\s*(?:변경|수정|바꿔|옮겨|해)\s*(?:해)?\s*(?:줘|주세요)[.!]?', text)
+    if not match:
+        return None
+    args = pending['args']
+    for key, parse in (('time', clock_value), ('minutes', duration_minutes)):
+        old, new = (parse(value.strip()) for value in match.groups())
+        if old is None or new is None:
+            continue
+        ctx.messages.append({'role': 'user', 'content': text})
+        ctx.last_user_text = match[2].strip()
+        try:
+            _revalidate_pending(pending)
+            ctx.pending = None
+            if old != args.get(key):
+                return _reply(ctx, 'needs_information', '앞서 제안한 값이 달라. 대상과 새 값을 다시 알려줘.')
+            if pending['action'] == 'create_todo':
+                return _revise_registration(ctx, dict(args), {key: new})
+            row = _session(args['session_id'])
+            changed = args | {key: new}
+            values = {'work_date': changed['date'], 'start_time': changed['time'], 'minutes': changed['minutes']}
+            if 'location' in changed:
+                values['location'] = changed['location']
+            return _stage_session_fields(ctx, row, values)
+        except (AgentError, ValueError, TypeError) as exc:
+            clear_work(ctx)
+            return _reply(ctx, 'needs_information', str(exc))
+    return None
 
 
 def _recover_registration_draft(ctx):
@@ -1157,7 +1194,11 @@ def _direct_todo_id_edit(raw, ctx):
         return None
 
     # 회차 수정/삭제는 TODO 전체 수정/삭제와 별도 작업이다.
-    if re.search(r'회차|수행\s*일정|세션', raw):
+    tail = raw[match.end():]
+    including_sessions = re.fullmatch(
+        r'(?:은|는|을|를)?\s*(?:연결된\s*)?회차(?:까지|를)?\s*포함(?:해서|하여)?\s*'
+        r'(?:항목|TODO)\s*(?:자체|전체)(?:를|을)?\s*(?:영구\s*)?(?:삭제|지워)\s*(?:해)?\s*(?:줘|주세요)[.!]?', tail, re.I)
+    if re.search(r'회차|수행\s*일정|세션', raw) and not including_sessions:
         return None
 
     is_delete = bool(re.search(r'삭제|지워|지우기', raw)) and not re.search(r'삭제하지|지우지|삭제는\s*하지', raw)
@@ -1183,15 +1224,14 @@ def _direct_todo_id_edit(raw, ctx):
 
     if is_delete:
         targets = re.findall(r'\bTODO\s*ID\s*[:：#]?\s*(\d+)', raw, re.I)
-        tail = raw[match.end():]
         evidence = _user_evidence(raw)
         if evidence['date'] or evidence['time']:
             return _reply(ctx, 'needs_information',
                           '특정 날짜나 시각의 회차만 지울지, TODO 자체를 지울지 확인해 줘.')
-        if (len(targets) != 1 or not re.fullmatch(
-                r'(?:을|를|의)?\s*(?:와\s*연결된\s*일정까지\s*등록\s*항목\s*자체를\s*|'
+        if (len(targets) != 1 or not (including_sessions or re.fullmatch(
+                r'(?:은|는|을|를|의|만)?\s*(?:(?:전체|자체)(?:를|을)?\s*|와\s*연결된\s*일정까지\s*등록\s*항목\s*자체를\s*|'
                 r'말한\s*거(?:야|예요)[.!]?\s*)?'
-                r'(?:영구\s*)?(?:삭제|지워|지우)\s*(?:해)?\s*(?:줘|주세요)[.!?]?', tail)):
+                r'(?:영구\s*)?(?:삭제|지워|지우)\s*(?:해)?\s*(?:줘|주세요)[.!?]?', tail))):
             return _reply(ctx, 'needs_information', '삭제할 TODO ID 하나와 TODO 전체 삭제 여부를 확인해 줘.')
         _audit('direct_todo_id_delete_lookup', todo_id=todo_id)
         return _stage_simple_todo('delete_todo', {'todo_id': todo_id}, ctx, verified_selection=True)
@@ -1248,7 +1288,7 @@ def _ordinal_delete_number(raw):
     m = re.fullmatch(
         r'\s*(?:(?:방금|직전)(?:\s*(?:목록|리스트)(?:의|에서)?)?\s*|그\s*중\s*)?'
         r'(\d+)\s*번\s*(?:(?:TODO|할\s*일|일정)\s*)?(?:을|를)?\s*'
-        r'(?:삭제|지워|지우)(?:해|해줘|줘|주세요|고\s*싶어)?\s*[.!]?\s*',
+        r'(?:삭제|지워|지우)\s*(?:해(?:\s*(?:줘|주세요))?|줘|주세요|고\s*싶어)?\s*[.!]?\s*',
         raw, re.I)
     return int(m.group(1)) if m else None
 
@@ -1275,7 +1315,9 @@ _OPEN_SESSION_DELETE = re.compile(
 )
 _OPEN_TODO_DELETE = re.compile(r'TODO\s*(?:(?:자체|전체)\s*)?(?:도|까지|를|만)?\s*'
                                + _DELETE_COMMAND, re.I)
-_ORDINAL_RENAME = re.compile(r'(\d+)\s*번(?:의)?\s*(?:제목|이름)을?\s*바꾸고\s*싶어[.!]?')
+_ORDINAL_RENAME = re.compile(
+    r'(?:(?:방금|아까|직전(?:에)?)\s*(?:보인|보여\s*준|본)\s*)?(\d+)\s*번(?:의)?\s*'
+    r'(?:제목|이름)(?:을|를)?\s*(?:바꾸고\s*싶어|(.+?)(?:으로|로)\s*(?:바꿔|변경|수정)\s*(?:해)?\s*(?:줘|주세요))[.!]?')
 _ORDINAL_EDIT = re.compile(
     r'(\d+)\s*번\s*(?:TODO|일정|회차|항목)?(?:을|를)?\s*(?:수정|변경)(?:\s*해)?\s*(?:줘|주세요)?[.!]?',
     re.I)
@@ -1382,6 +1424,10 @@ def _direct_list_ordinal_delete(raw, ctx, *, selection=None):
     ctx.last_todo_id = todo_id
     ctx.selected_todo_id = todo_id
     if rename:
+        if rename[2]:
+            value = rename[2].strip(" \"'“”‘’")
+            if value:
+                return _stage_update({'todo_id': todo_id, 'changes': {'title': value}}, ctx, verified_selection=True)
         ctx.title_edit_draft = {'todo_id': todo_id}
         return _reply(ctx, 'needs_information', f"TODO ID {todo_id} '{_todo(todo_id)['title']}'의 새 이름을 알려줘.")
     if edit:
@@ -1425,7 +1471,7 @@ def _direct_session_read(raw, ctx):
         r'(오전|오후)(?:에)?\s*(?:(?:잡힌|시작하는)\s*)?(?:일정|회차)만\s*(?:알려|보여)\s*(?:줘|주세요)[?.!]?',
         request)
     daily = re.fullmatch(
-        r'(?:(?:전체|모든)\s*)?(?:일정|회차)(?:을|를)?\s*(?:(?:전부|모두)\s*)?'
+        r'(?:(?:전체|모든)\s*)?(?:일정|회차)(?:\s*목록)?(?:부터|을|를)?\s*(?:(?:전부|모두|먼저)\s*)?'
         r'(?:다음\s*목록\s*)?(?:알려|보여|조회해)\s*(?:줘|주세요)[?.!]?', request)
     if not (match or title_only or period or daily):
         return None
@@ -1531,7 +1577,7 @@ def _wait_for_delete_target(ctx, day=None, *, corrected=False, use_list=False, t
 def _continue_todo_delete(text, ctx):
     draft = ctx.delete_target_draft
     target = re.fullmatch(
-        r'(?:TODO\s*)?ID\s*[:：#]?\s*(\d+)(?:번)?(?:을|를)?'
+        r'(?:TODO\s*)?ID\s*[:：#]?\s*(\d+)(?:번)?(?:을|를|만)?'
         r'(?:\s*(?:말한\s*거(?:야|예요)[.!]?\s*)?(?:삭제|지워)\s*(?:해)?\s*(?:줘|주세요))?[.!]?',
         text, re.I)
     if target:
@@ -1676,8 +1722,14 @@ def _direct_named_delete(raw, ctx):
     suffix_date = re.search(r'\s+((?:오늘|내일|모레|\d{4}-\d{1,2}-\d{1,2})(?:의)?\s+(?:일정|회차)\s*중(?:에|에서)?)[.!?]?$', raw)
     if suffix_date:
         raw = suffix_date[1].split()[0].removesuffix('의') + ' ' + raw[:suffix_date.start()]
-    raw = re.sub(r'^(?:일단|먼저|우선)\s+', '', raw)
-    command = re.search(r'\s*(?:삭제|지워|없애)\s*(?:해)?\s*(?:줘|주세요)'
+    raw = re.sub(r'^(?:일단|먼저|우선|대신|전체\s*말고)\s+', '', raw)
+    keep = re.search(r'\s*(?:삭제하고|지우고)\s+(.+?)\s*TODO(?:는|\s*자체는)\s*(?:남겨|유지해)\s*줘[.!]?$', raw, re.I)
+    if keep:
+        if not _user_range(raw[:keep.start()]) or not re.search(r'회차만\s*$', raw[:keep.start()]):
+            return None
+        raw = raw[:keep.start()] + ' 삭제해 줘'
+    command = re.search(r'\s*(?:(?:삭제|지워|없애|지우고)\s*(?:해)?\s*(?:줘|주세요|싶은데|싶어)'
+                        r'|(?:삭제하|지우|없애)려(?:는데|고\s*해))'
                         r'(?:[.!?]\s*TODO(?:는|\s*자체는)\s*(?:남겨|유지해)\s*줘)?[.!?]?$', raw)
     if not command:
         return None
@@ -1705,11 +1757,26 @@ def _direct_named_delete(raw, ctx):
     if re.search(r'회차', head) or (ev['date_value'] and not re.search(r'TODO', head, re.I)):
         date_range = _user_range(raw)
         if date_range:
+            bounds, span = _user_range(head, with_span=True)
+            reference = (head[:span[0]] + ' ' + head[span[1]:]).strip()
+            named = re.fullmatch(r'(.+?)\s+(?:수행\s*)?회차(?:만|를|을)?', reference)
+            if named:
+                title = named[1].strip(" \"'“”‘’")
+                if keep and keep[1].strip() != title:
+                    return _reply(ctx, 'needs_information', '유지할 TODO와 삭제할 회차의 제목을 다시 확인해 줘.')
+                matches = db.execute('SELECT id FROM todo WHERE title=? AND canceled=0', (title,)).fetchall()
+                if len(matches) == 1:
+                    return _stage_scoped_sessions({'start': bounds[0], 'end': bounds[1], 'title': title,
+                                                   'todo_id': matches[0]['id']}, ctx)
+                # Explicit numeric references are handled by the range verifier below.
+                if not _explicit_ids(reference, 'todo'):
+                    return _reply(ctx, 'needs_information', '기간 내 삭제할 회차의 정확한 TODO ID를 알려줘.')
             if re.search(r'\bTODO\s*ID\s*[:：#]?\s*\d+', head, re.I):
                 return _stage_delete_range({'start_date': date_range[0], 'end_date': date_range[1]}, ctx)
             return None
         if not ev['date_value']:
-            title = re.sub(r'\s*(?:수행\s*)?회차(?:만|을|를)?$', '', head).strip(" \"'“”‘’")
+            title = re.sub(r'\s*(?:수행\s*)?회차\s*(?:하나|한\s*(?:건|개))?(?:만|을|를)?$',
+                           '', head).strip(" \"'“”‘’")
             if title and db.execute('SELECT 1 FROM todo WHERE title=? AND canceled=0', (title,)).fetchone():
                 ctx.delete_target_draft = {'title': title, 'date': None, 'time': None,
                                            'scope': None, 'candidates': []}
@@ -1718,6 +1785,13 @@ def _direct_named_delete(raw, ctx):
         if ev['invalid_time'] or ev['ambiguous_hour']:
             return _reply(ctx, 'needs_information', '삭제 대상을 확인할 수 있도록 유효한 시작 시각이나 회차 ID를 알려줘.')
         title = _SCHEDULE_TITLE_METADATA.sub(' ', head).strip()
+        additional = re.fullmatch(r'(.+?)\s+(?:수행\s*)?회차\s*(?:또|추가로)\s*(?:하나|한\s*건)(?:만|를)?', title)
+        if additional:
+            title = additional[1].strip()
+            rows = [dict(row) for row in _session_query(ev['date_value'], ev['date_value']) if row['title'] == title]
+            ctx.delete_target_draft = {'title': title, 'date': ev['date_value'], 'scope': 'session',
+                                       'time': None, 'candidates': rows}
+            return _delete_target_question(ctx)
         title = re.sub(r'\s*(?:수행\s*)?(?:회차|일정)(?:만|을|를)?$|만$', '', title).strip(' "\'“”‘’')
         if ev['time_value'] and not db.execute('SELECT 1 FROM todo WHERE title=?', (title,)).fetchone():
             title = re.sub(r'^(?:잡힌|시작하는|예정된)\s+', '', title)
@@ -1737,7 +1811,7 @@ def _direct_named_delete(raw, ctx):
                                        'scope': None, 'candidates': []}
             return _delete_target_question(ctx)
         return None
-    title_match = re.fullmatch(r'(.+?)\s*TODO(?:\s*자체)?(?:을|를)?\s*(?:영구)?', head, re.I)
+    title_match = re.fullmatch(r'(.+?)\s*TODO(?:\s*자체)?(?:을|를)?\s*(?:통째로|영구)?', head, re.I)
     if not title_match:
         return None
     title = re.sub(r'^제목이\s*(?:정확히\s*)?', '', title_match[1])
@@ -1798,6 +1872,10 @@ def agent_turn_v26(raw, ctx, *, client=None):
     current = active_operation(ctx)
     _audit('turn_intent', intent=intent.value, correction=decision.correction,
            active=current.value if current else None)
+    if decision.correction and ctx.pending:
+        corrected = _correct_proposed_time(text, ctx)
+        if corrected is not None:
+            return corrected
 
     if ctx.read_draft and intent == Intent.UNKNOWN:
         ctx.messages.append({'role': 'user', 'content': text})
@@ -1830,6 +1908,11 @@ def agent_turn_v26(raw, ctx, *, client=None):
     if intent == Intent.DELETE and _OPEN_TODO_DELETE.fullmatch(delete_request):
         referential = re.match(r'TODO\s*(?:(?:자체|전체)\s*)?(?:도|까지)', delete_request, re.I)
         return _begin_todo_delete(ctx, deleted_todo, referential=bool(referential))
+    if ctx.pending and ctx.pending['action'] == 'delete_todo' and intent == Intent.DELETE:
+        single = re.fullmatch(r'전체\s*말고\s+(?:오늘|내일|모레|\d{4}-\d{1,2}-\d{1,2})(?:에|의)?\s+'
+                              r'(.+?)\s+(?:수행\s*)?회차만\s*(?:삭제|지워|없애)\s*(?:해)?\s*(?:줘|주세요)[.!]?', text)
+        if single and single[1] == ctx.pending['args']['title'] and evidence['date_value']:
+            return _narrow_todo_delete(ctx, evidence['date_value'])
     if (intent == Intent.DELETE and ctx.pending and ctx.pending['action'] == 'delete_todo'
             and open_session and re.search(r'회차\s*만', text) and not evidence['invalid_date']):
         return _narrow_todo_delete(ctx, evidence['date_value'])
@@ -1895,6 +1978,11 @@ def agent_turn_v26(raw, ctx, *, client=None):
         return _continue_move(text, ctx, evidence)
     explicit_delete = intent == Intent.DELETE and (
         _explicit_ids(text, 'todo') or _explicit_ids(text, 'session'))
+    selecting_todo = (ctx.delete_target_draft and ctx.delete_target_draft['scope'] == 'todo'
+                      and re.fullmatch(r'(?:TODO\s*)?ID\s*[:：#]?\s*\d+\s*(?:만|을|를)?\s*'
+                                       r'(?:삭제|지워)\s*(?:해)?\s*(?:줘|주세요)[.!]?', text, re.I))
+    if selecting_todo:
+        return _continue_todo_delete(text, ctx)
     if (ctx.delete_target_draft and not decision.correction and not explicit_delete
             and (intent in {Intent.UNKNOWN, Intent.REVISE}
                  or (intent == Intent.DELETE and ctx.delete_target_draft['title']))):
@@ -1995,6 +2083,16 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
             return _reply(ctx,'error',str(exc))
     if not ctx.pending:
         try:
+            if intent == Intent.UNKNOWN and not active_operation(ctx):
+                # An unclear request with a separately stated name can be clarified
+                # without interpreting the unknown verb or staging a change.
+                named = re.fullmatch(r'(?:일정|할\s*일|TODO)\s+[^.!?]{1,32}?\s*부탁(?:해|해요)?[.!?]\s*'
+                                     r'(?:이름|제목)(?:은|는)\s+(.+?)(?:이야|야|이에요|예요)[.!?]?', user_text, re.I)
+                if named:
+                    title = named[1].strip(" \"'“”‘’")
+                    if title and len(title) <= 200:
+                        return _need_info(ctx, 'create_todo', {'title': title, 'scheduled_request': True},
+                                          f"새 일정의 제목이 '{title}' 맞아? 등록할 날짜, 시작 시각, 소요 시간을 알려줘.")
             direct=_calendar_reflect(user_text,ctx)
             if direct is not None: return direct
             if not ctx.draft:
@@ -2002,9 +2100,9 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
                 if direct is not None: return direct
                 direct = _start_named_work(user_text, ctx)
                 if direct is not None: return direct
+            command = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', user_text)
             if (intent == Intent.CREATE and not ctx.draft
-                    and not all(evidence[key] for key in ('date_value', 'time_value', 'minutes_value'))
-                    and not re.search(r'\bTODO\s*ID|기존\s*TODO|회차|마감|기한|장소|고정|프로젝트', user_text, re.I)):
+                    and not re.search(r'\bTODO\s*ID|기존\s*TODO|회차|마감|기한|장소|고정|프로젝트|에서\s|반복|추천|충돌', command, re.I)):
                 title = _schedule_title(user_text)
                 if title:
                     return _stage_create({
