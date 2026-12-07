@@ -1,8 +1,7 @@
 """AI Personal Schedule Agent v27 - modular Streamlit application.
 Run: streamlit run app.py
 """
-import calendar
-from datetime import date
+from datetime import date, time
 import html
 from uuid import uuid4
 
@@ -11,8 +10,15 @@ import streamlit as st
 from auth import require_login
 from agent import api as agent
 from agent import todo_editor
-from services.calendar import format_session_interval
+from agent.controller import agent_turn_v26
+from agent.field_edit import FIELDS, SUPPORTED
+from agent.registration_edit import CREATE_FIELDS, LABELS
+from agent.creation_conflict import MOVE_EXISTING, NEW_TIME
+from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
 from services.todo_details import checklist, progress_label
+from calendar_ui import open_calendar_day, render_calendar
+from agent.daily_range import is_daily
+from todo_list_schedule_ui import basic_fields, iso_value, schedule_form
 
 st.set_page_config(page_title='AI Personal Schedule Agent', page_icon='📅', layout='wide')
 require_login()
@@ -42,30 +48,30 @@ h1 {letter-spacing:-.02em;font-size:clamp(1.7rem,6vw,2.3rem) !important}
 .dom-careers {--dom:var(--dom-careers)}
 .dom-lifestyle {--dom:var(--dom-life)}
 .dom-relationship {--dom:var(--dom-rel)}
-.todo-cal-wrap {background:var(--ui-card);border:1px solid var(--ui-line);border-radius:1rem;padding:.5rem;overflow-x:auto}
-.todo-cal {width:100%;border-collapse:collapse;table-layout:fixed}
-.todo-cal th,.todo-cal td {border:0}
-.todo-cal th {font-size:12px;font-weight:600;color:var(--ui-muted);padding:8px 0;text-align:center}
-.todo-cal td {border-top:1px solid var(--ui-line);padding:6px;vertical-align:top;height:84px;font-size:13px}
-.todo-cal td.out {background:transparent}
-.todo-cal .cal-day {display:inline-grid;place-items:center;width:24px;height:24px;font-size:12px;font-weight:700}
-.todo-cal td.today .cal-day {background:var(--ui-accent);color:#14161c;border-radius:6px}
-.todo-cal td.sun .cal-day {color:#ff8a8a}
-.todo-cal td.sat .cal-day {color:var(--ui-accent)}
-.todo-cal small {display:block;overflow-wrap:anywhere;margin:3px 0;padding:2px 5px;font-size:11px;line-height:1.35;
- background:var(--ui-card-2);border-left:2px solid var(--dom,var(--dom-class));border-radius:4px}
-.todo-cal small.more {background:none;border:0;color:var(--ui-muted)}
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)), :has(.cal-month)) {
+ flex-wrap:nowrap!important; gap:4px!important}
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)), :has(.cal-month)) > * {
+ min-width:0!important; width:0!important; flex:1 1 0!important}
+.cal-month {display:block;text-align:center;white-space:nowrap;padding:.45rem 0}
+.weekday {text-align:center;color:var(--ui-muted);font-size:.8rem}
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) button {min-height:44px;padding:0;width:100%}
+.cal-events span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ font-size:.75rem;color:var(--ui-accent)}
 [data-testid^="stBaseButton-primary"] {color:#14161c;font-weight:600}
 [data-testid^="stBaseButton-primary"] p {color:#14161c}
 [data-testid="stChatMessage"] {background:var(--ui-card);border-radius:1rem}
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {background:#2a3550}
 [data-testid="stExpander"] details {background:var(--ui-card);border-color:var(--ui-line);border-radius:1rem}
 @media(max-width:450px){
+ .st-key-create_proposal_actions [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important; gap:.4rem}
+ .st-key-create_proposal_actions [data-testid="stColumn"] {min-width:0!important; flex:1 1 0!important}
  [data-testid="stMainBlockContainer"] {padding-inline:1rem}
  [data-testid="stChatMessage"] {min-width:0;overflow-wrap:anywhere}
  .quest-card {padding:.9rem}
- .todo-cal td {height:64px;padding:3px}
- .todo-cal small {font-size:10px;padding:1px 3px}
+ .cal-events span {display:none}
+ [data-testid="stColumn"]:has(.cal-events) button p::after {
+  content:'';display:block;width:4px;height:4px;margin:auto;background:currentColor;border-radius:50%}
+ [data-testid="stMarkdownContainer"]:has(.cal-events) {display:none}
 }
 </style>""", unsafe_allow_html=True)
 
@@ -81,6 +87,8 @@ def reset_chat():
     st.session_state.pop('_requested_page', None)
     st.session_state.pop('_button_decision', None)
     st.session_state.pop('_proposal_widget', None)
+    st.session_state.pop('_chat_edit_widget', None)
+    st.session_state.pop('_chat_edit_answer', None)
     st.session_state.active_page = '💬 AI 채팅'
 
 
@@ -91,6 +99,9 @@ if requested_page is not None:
     st.session_state['active_page'] = requested_page
 page = st.sidebar.radio('화면', ['💬 AI 채팅', '🗓️ 캘린더', '🎯 Quest Log', '📋 TODO 목록'], key='active_page')
 if st.session_state.get('_last_page') != page:
+    if st.session_state.get('_last_page') == '🗓️ 캘린더':
+        for key in ('_cal_edit', '_cal_review', '_cal_todo', '_cal_notice', '_cal_from_chat'):
+            st.session_state.pop(key, None)
     # Reopening the TODO list starts its forms from the current DB rows.
     for key in [k for k in st.session_state if k.startswith('todo_')]:
         del st.session_state[key]
@@ -99,9 +110,118 @@ st.sidebar.button('새 채팅', on_click=reset_chat, help='현재 대화의 초�
 st.sidebar.caption('실제 일정 변경은 채팅에서 승인 후 반영됩니다.')
 
 
-def choose_proposal(pending, answer):
-    if st.session_state.agent_ctx.pending is pending:
-        st.session_state['_button_decision'] = (pending, answer)
+def choose_proposal(pending, question, answer, *, form_value=False):
+    ctx = st.session_state.agent_ctx
+    if ctx.pending is pending and ctx.registration_question is question:
+        st.session_state['_button_decision'] = (pending, question, answer, form_value)
+
+
+def registration_edit_controls(pending, question, token):
+    field = question['field']
+    if not field:
+        labels = [LABELS[k] for k in CREATE_FIELDS[pending['action']]]
+        key = 'create_field_' + token
+        def pick_field():
+            choose_proposal(pending, question, st.session_state[key])
+        st.selectbox('정정할 항목', labels, index=None, placeholder='항목 선택', key=key, on_change=pick_field)
+    else:
+        current = (pending['args'] | question['changes'])[field]
+        label = LABELS[field]
+        with st.form('create_value_' + token):
+            if field == 'domain':
+                value = st.selectbox(label, agent.DOMAINS, index=agent.DOMAINS.index(current))
+            elif field == 'fixed':
+                value = st.radio(label, ('유동', '고정'), index=int(current), horizontal=True)
+            elif field in ('date', 'start_date', 'end_date', 'deadline'):
+                value = st.date_input(label, date.fromisoformat(current) if current else None, format='YYYY-MM-DD')
+            elif field in ('time', 'deadline_time'):
+                value = st.time_input(label, time.fromisoformat(current) if current else None, step=60)
+                value = value.strftime('%H:%M') if value else ''
+            elif field == 'minutes':
+                value = st.number_input('소요 시간(분)', min_value=1, max_value=1440, value=current or None)
+            elif field == 'content':
+                value = st.text_area(label, current)
+            else:
+                value = st.text_input(label, current)
+            if st.form_submit_button('초안에 반영'):
+                choose_proposal(pending, question, str(value) if value is not None else '', form_value=True)
+                st.rerun()
+    st.button('초안으로 돌아가기', key='create_back_' + token, on_click=choose_proposal,
+              args=(pending, question, '초안으로 돌아가기'))
+    st.button('취소', key='create_cancel_' + token, on_click=choose_proposal, args=(pending, question, '취소'))
+
+
+def queue_edit_answer(token, answer):
+    widget = st.session_state.get('_chat_edit_widget')
+    if widget and widget[2] == token:
+        st.session_state['_chat_edit_answer'] = (token, answer)
+
+
+def chat_edit_select(label, choices, token, *, placeholder):
+    key = 'edit_select_' + token
+
+    def select():
+        value = st.session_state.get(key)
+        if value in choices:
+            queue_edit_answer(token, choices[value])
+
+    st.selectbox(label, list(choices), index=None, placeholder=placeholder, key=key, on_change=select)
+
+
+def chat_edit_controls(ctx):
+    conflict = (ctx.draft or {}).get('conflict')
+    draft = conflict or ctx.field_edit_draft
+    if not draft or (not conflict and draft['kind'] != 'todo') or ctx.pending:
+        st.session_state.pop('_chat_edit_widget', None)
+        return
+    stage = draft['stage']
+    view = (stage, draft.get('field'))
+    widget = st.session_state.get('_chat_edit_widget')
+    if not widget or widget[0] is not draft or widget[1] != view:
+        widget = (draft, view, uuid4().hex)
+        st.session_state['_chat_edit_widget'] = widget
+    token = widget[2]
+
+    def button(label, answer):
+        st.button(label, key=f'edit_{token}_{answer}', use_container_width=True,
+                  on_click=queue_edit_answer, args=(token, answer))
+
+    if conflict:
+        original = conflict['original']
+        if stage != 'choose':
+            for clock in conflict['choices']:
+                button(clock, clock)
+        if stage != 'new':
+            button(f"‘{ctx.draft['fields']['title']}’ 시간 바꾸기", NEW_TIME)
+        if stage != 'move' and not conflict['blocked']:
+            button(f"‘{original['title']}’ {original['work_date']} 회차만 옮기기", MOVE_EXISTING)
+        button('취소', '취소')
+        return
+    if stage == 'scope':
+        button('날짜에서 선택', '날짜에서 선택')
+        button('전체 TODO에서 선택', '전체 TODO에서 선택')
+        return
+    if ('filter_day' in draft and stage in {'date', 'target'}) or (stage == 'value' and draft['field'] == 'deadline'):
+        finding = stage != 'value'
+        initial = draft.get('filter_day') if finding else draft['old_value']
+        day_key = 'edit_day_' + token
+        def submit_day():
+            queue_edit_answer(token, st.session_state[day_key].isoformat())
+        with st.form('edit_date_form_' + token):
+            st.date_input('TODO를 찾을 날짜' if finding else '새 마감일',
+                          date.fromisoformat(initial) if initial else agent.korea_now().date(), key=day_key)
+            st.form_submit_button('이 날짜로 찾기' if finding else '변경 제안 보기', on_click=submit_day)
+    if stage == 'target' and draft['candidates']:
+        choices = {f"{n}. {r['title']} · TODO ID {r['id']}": f"TODO ID:{r['id']}"
+                   for n, r in enumerate(draft['candidates'].values(), 1)}
+        if len(choices) <= 5:
+            for label, answer in choices.items():
+                button(label, answer)
+        else:
+            chat_edit_select('수정할 TODO', choices, token, placeholder='제목을 검색하거나 선택')
+    elif stage == 'field':
+        labels = [FIELDS[key][0] for key in SUPPORTED['todo']]
+        chat_edit_select('수정할 항목', {label: label for label in labels}, token, placeholder='항목 선택')
 
 
 DOMAIN_CLASSES = {'Careers': 'dom-careers', 'Lifestyle': 'dom-lifestyle', 'Relationship': 'dom-relationship'}
@@ -144,12 +264,14 @@ def detail_summary(todo):
         return '세부 할 일 확인 필요'
 
 
-def quest_card(todo, sessions):
+def quest_card(todo, sessions, *, date_label=None):
     domain = todo['domain'] or ''
     parts = [f'<article class="quest-card {domain_class(domain)}">']
     if domain:
         parts.append(f'<div class="quest-domain">{html.escape(domain)}</div>')
     parts.append(f'<h3>{html.escape(todo["title"] or "")}</h3>')
+    if date_label:
+        parts.append(f'<p class="quest-dates">{html.escape(date_label)}</p>')
     for session in sessions:
         meta = f"{session['quest_type']} · {session['minutes']}분 · {session['location'] or '장소 미정'}"
         parts.append(f'<div class="sched-row"><span class="sched-time">'
@@ -164,76 +286,112 @@ def _reset_todo_form(todo_id):
         del st.session_state[key]
 
 
-def todo_edit_panel(todo):
-    """Edit/delete form for one TODO. Writes go through agent.todo_editor."""
-    tid = todo['id']
-    # The row as first shown is the baseline: a change made elsewhere since then is rejected.
-    snapshot = st.session_state.setdefault(f'todo_{tid}_snapshot', dict(todo))
+def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
+    tid = snapshot['id']
     try:
         items = checklist(snapshot)
     except ValueError as exc:
         items = None
         st.warning(f'{exc} 세부 할 일은 여기서 수정할 수 없어.')
-    deleting = st.session_state.get(f'todo_{tid}_delete')
-    if deleting:
-        st.warning('**삭제 확인**\n\n' + deleting.pending['summary'])
-        yes, no = st.columns(2)
-        if yes.button('삭제', key=f'todo_{tid}_delete_yes', type='primary'):
-            try:
-                result = todo_editor.confirm(deleting)
-                st.session_state['_todo_flash'] = ('success', result['message'])
-            except agent.AgentError as exc:
-                st.session_state['_todo_flash'] = ('error', f'삭제하지 못했어: {exc}')
-            _reset_todo_form(tid)
-            st.rerun()
-        if no.button('취소', key=f'todo_{tid}_delete_no'):
-            _reset_todo_form(tid)
-            st.rerun()
-        return
     with st.form(f'todo_{tid}_form'):
-        title = st.text_input('제목', snapshot['title'] or '', key=f'todo_{tid}_title')
-        left, right = st.columns(2)
+        info, extra = st.tabs(['기본 정보', '추가 속성']) if list_fields else (st.container(), None)
+        title = info.text_input('제목', snapshot['title'] or '', key=f'todo_{tid}_title')
+        left, right = info.columns(2)
         domains = list(agent.DOMAINS)
-        domain = left.selectbox('분야', domains, key=f'todo_{tid}_domain',
-                                index=domains.index(snapshot['domain']) if snapshot['domain'] in domains else 0)
-        deadline = right.date_input('마감', date.fromisoformat(snapshot['deadline']) if snapshot['deadline'] else None,
-                                    key=f'todo_{tid}_deadline')
+        old_domain = snapshot['domain'] or ''
+        if old_domain not in domains:
+            domains.insert(0, old_domain)
+        domain = left.selectbox('분류' if list_fields else '분야', domains, key=f'todo_{tid}_domain',
+                                index=domains.index(old_domain), format_func=lambda value: value or '미지정')
+        old_deadline = iso_value(snapshot['deadline'], date)
+        deadline = right.date_input('마감일 변경', old_deadline,
+                                    key=f'todo_{tid}_deadline', help='저장을 누르면 마감일과 이동할 회차를 확인할 수 있어.')
+        additional = basic_fields(snapshot, extra) if list_fields else {}
         states = list(agent.STATES)
-        progress = st.selectbox('진행 상태', states, key=f'todo_{tid}_progress', disabled=bool(items),
-                                index=states.index(snapshot['progress']) if snapshot['progress'] in states else 0,
+        old_progress = snapshot['progress'] or ''
+        if old_progress not in states:
+            states.insert(0, old_progress)
+        progress = info.selectbox('진행 상태', states, key=f'todo_{tid}_progress', disabled=bool(items),
+                                index=states.index(old_progress), format_func=lambda value: value or '미지정',
                                 help='세부 할 일이 있으면 세부 할 일 상태로 계산돼.')
         edited = None
         if items is not None:
-            edited = st.data_editor(
+            edited = info.data_editor(
                 # Explicit columns: an empty list would give an editor without columns, so no row could be added.
                 pd.DataFrame([(item['title'], item['progress']) for item in items],
                              columns=['세부 할 일', '상태'], dtype='object'),
                 key=f'todo_{tid}_items', num_rows='dynamic', hide_index=True, use_container_width=True,
                 column_config={'세부 할 일': st.column_config.TextColumn(required=True),
-                               '상태': st.column_config.SelectboxColumn(options=states, required=True,
+                               '상태': st.column_config.SelectboxColumn(options=list(agent.STATES), required=True,
                                                                        default='미진행')})
-            added = st.text_input('세부 할 일 추가 (쉼표로 여러 개)', key=f'todo_{tid}_add',
+            added = info.text_input('세부 할 일 추가 (쉼표로 여러 개)', key=f'todo_{tid}_add',
                                   placeholder='예: 기획, 개발, 테스트')
-        notes = st.text_area('노트', snapshot['notes'] or '', key=f'todo_{tid}_notes')
-        saved = st.form_submit_button('저장', type='primary')
+        notes = info.text_area('노트', snapshot['notes'] or '', key=f'todo_{tid}_notes')
+        saved = st.form_submit_button(submit_label, type='primary')
     if saved:
-        fields = {'title': title, 'domain': domain, 'progress': progress,
-                  'deadline': deadline.isoformat() if deadline else ''}
+        fields = {'title': title, 'domain': domain, 'progress': progress, **additional}
+        if deadline or old_deadline or not snapshot['deadline']:
+            fields['deadline'] = deadline.isoformat() if deadline else ''
         new_items = None if edited is None else [
             {'title': row.get('세부 할 일'), 'progress': row.get('상태')} for row in _records(edited)]
         if new_items is not None:
             new_items += [{'title': part, 'progress': '미진행'} for part in added.split(',') if part.strip()]
-        try:
-            result = todo_editor.edit_todo(snapshot, fields, items=new_items, notes=notes)
+        return todo_editor.prepare_edit(snapshot, fields, items=new_items, notes=notes)
+    return None
+
+
+def todo_edit_panel(todo):
+    """Edit/delete form for one TODO. Writes go through agent.todo_editor."""
+    tid = todo['id']
+    # The row as first shown is the baseline: a change made elsewhere since then is rejected.
+    snapshot = st.session_state.setdefault(f'todo_{tid}_snapshot', dict(todo))
+    deleting = st.session_state.get(f'todo_{tid}_delete')
+    proposal = deleting or st.session_state.get(f'todo_{tid}_edit_review')
+    if proposal:
+        label, key = ('삭제', 'delete') if deleting else ('승인', 'edit')
+        changes = proposal.pending['args'].get('changes', {})
+        heading = {'delete_todo': '삭제 확인', 'edit_daily_range': '반복 기간 변경 제안',
+                   'create_session': '첫 회차 추가 제안', 'reschedule_session': '수행 일정 변경 제안'}.get(
+                       proposal.pending['action'], '마감일 변경 제안' if {'deadline', 'deadline_time'} & changes.keys()
+                       else 'TODO 변경 제안')
+        st.warning(f'**{heading}**\n\n' + proposal.pending['summary'])
+        yes, no = st.columns(2)
+        if yes.button(label, key=f'todo_{tid}_{key}_yes', type='primary'):
+            try:
+                result = todo_editor.confirm(proposal)
+                st.session_state['_todo_flash'] = ('success', result['message'])
+            except agent.AgentError as exc:
+                st.session_state['_todo_flash'] = ('error', str(exc))
+            _reset_todo_form(tid)
+            st.rerun()
+        if no.button('취소', key=f'todo_{tid}_{key}_no'):
+            _reset_todo_form(tid)
+            st.rerun()
+        return
+    try:
+        modes = ['TODO 정보']
+        if snapshot['progress'] != '완료':
+            modes.append('수행 일정')
+            if is_daily(snapshot):
+                modes.append('반복 기간')
+        mode = st.radio('편집할 항목', modes, horizontal=True, key=f'todo_{tid}_section') if len(modes) > 1 else modes[0]
+        proposal = todo_edit_fields(snapshot, list_fields=True) if mode == 'TODO 정보' else schedule_form(snapshot, mode)
+        if proposal:
+            changes = proposal.pending['args'].get('changes', {})
+            if (proposal.pending['action'] != 'update_todo_details' or changes.keys() &
+                    {'deadline', 'deadline_time', 'fixed', 'minutes', 'daily_minutes', 'location', 'start_time', 'project', 'content'}):
+                st.session_state[f'todo_{tid}_edit_review'] = proposal
+                st.rerun()
+            result = todo_editor.confirm(proposal)
             st.session_state['_todo_flash'] = ('success', result['message'])
             _reset_todo_form(tid)
             st.rerun()
-        except agent.AgentError as exc:
-            if '바뀌었어' in str(exc):
-                _reset_todo_form(tid)
-                st.session_state['_todo_flash'] = ('error', str(exc))
-                st.rerun()
-            st.error(str(exc))
+    except agent.AgentError as exc:
+        if '바뀌었어' in str(exc):
+            _reset_todo_form(tid)
+            st.session_state['_todo_flash'] = ('error', str(exc))
+            st.rerun()
+        st.error(str(exc))
     if st.button('이 TODO 삭제', key=f'todo_{tid}_delete_ask'):
         try:
             st.session_state[f'todo_{tid}_delete'] = todo_editor.propose_delete(snapshot)
@@ -257,13 +415,20 @@ if page == '💬 AI 채팅':
         with st.chat_message(role):
             st.markdown(message)
     user_text = st.chat_input('예: 내일 오후 6시에 운동할 거야')
+    edit_answer = st.session_state.pop('_chat_edit_answer', None)
+    edit_widget = st.session_state.get('_chat_edit_widget')
+    if edit_answer and edit_widget and edit_answer[0] == edit_widget[2]:
+        user_text = edit_answer[1]
     decision = st.session_state.pop('_button_decision', None)
-    if decision and decision[0] is st.session_state.agent_ctx.pending:
-        user_text = decision[1]
-    if user_text:
-        st.session_state.chat_log.append(('user', user_text))
+    registration_value = False
+    if (decision and len(decision) == 4 and decision[0] is st.session_state.agent_ctx.pending
+            and decision[1] is st.session_state.agent_ctx.registration_question):
+        user_text, registration_value = decision[2:]
+    if user_text or registration_value:
+        display_text = user_text or '값 지우기'
+        st.session_state.chat_log.append(('user', display_text))
         with st.chat_message('user'):
-            st.markdown(user_text)
+            st.markdown(display_text)
         with st.chat_message('assistant'):
             try:
                 # SQLite 단일 연결을 보호하고, 기존 CLI 출력은 UI 메시지로만 캡처한다.
@@ -271,19 +436,32 @@ if page == '💬 AI 채팅':
                 from contextlib import redirect_stdout
                 output = io.StringIO()
                 with agent.DB_LOCK, redirect_stdout(output):
-                    result = agent.agent_turn_v26(user_text, st.session_state.agent_ctx)
+                    result = agent_turn_v26(user_text, st.session_state.agent_ctx, registration_value=registration_value)
                 # 도구 실행의 stdout이나 Ollama의 추론 텍스트를 채팅으로 출력하지 않는다.
                 if result is None:
                     response = '입력 내용을 다시 확인해 줘.'
                 elif result.get('status') == 'awaiting_user_approval':
+                    proposal = st.session_state.agent_ctx.pending or {}
+                    if proposal.get('conflict_move'):
+                        instruction = '승인하면 이 회차를 옮기고 새 TODO를 함께 등록해.'
+                    elif proposal.get('action') in CREATE_FIELDS:
+                        instruction = '승인하면 TODO 목록에 추가돼.'
+                    else:
+                        instruction = '아래 버튼을 누르거나 **응** 또는 **취소**라고 말해줘.'
                     response = ('**변경 제안 (아직 저장되지 않음)**\n\n'
                                 + (result.get('summary') or result.get('pending') or '')
-                                + '\n\n아래 버튼을 누르거나 **응** 또는 **취소**라고 말해줘.')
+                                + '\n\n' + instruction)
                 else:
                     response = result.get('question') or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.'
                 st.markdown(response)
                 st.session_state.chat_log.append(('assistant', response))
                 if result and result.get('status') == 'calendar_ready':
+                    if result.get('calendar_scope') == '전체 TODO 목록':
+                        open_calendar_day(st.session_state.get('_cal_day') or agent.korea_now().date(),
+                                          scope='전체 TODO 목록')
+                    elif result.get('calendar_day'):
+                        open_calendar_day(date.fromisoformat(result['calendar_day']))
+                    st.session_state['_cal_from_chat'] = True
                     st.session_state['_requested_page'] = '🗓️ 캘린더'
                     st.rerun()
             except Exception as exc:
@@ -292,51 +470,25 @@ if page == '💬 AI 채팅':
     pending = st.session_state.agent_ctx.pending
     widget = st.session_state.get('_proposal_widget')
     if pending:
-        if not widget or widget[0] is not pending:
-            widget = (pending, uuid4().hex)
+        question = st.session_state.agent_ctx.registration_question
+        if not widget or len(widget) != 3 or widget[0] is not pending or widget[1] is not question:
+            widget = (pending, question, uuid4().hex)
             st.session_state['_proposal_widget'] = widget
-        approve, cancel = st.columns(2)
-        for column, label, answer, style in ((approve, '승인', '응', 'primary'),
-                                              (cancel, '취소', '취소', 'secondary')):
-            column.button(label, key=f'{widget[1]}_{answer}', type=style, use_container_width=True,
-                          on_click=choose_proposal, args=(pending, answer))
+        if (question or {}).get('kind') == 'edit_create':
+            registration_edit_controls(pending, question, widget[2])
+        else:
+            creating = pending['action'] in CREATE_FIELDS
+            actions = [('승인', '응'), *([('정정', '정정')] if creating else []), ('취소', '취소')]
+            with st.container(key='create_proposal_actions' if creating else 'proposal_actions'):
+                for column, (label, answer) in zip(st.columns(len(actions)), actions):
+                    column.button(label, key=f'{widget[2]}_{answer}', type='primary' if label == '승인' else 'secondary',
+                                  use_container_width=True, on_click=choose_proposal, args=(pending, question, answer))
     else:
         st.session_state.pop('_proposal_widget', None)
+    chat_edit_controls(st.session_state.agent_ctx)
 
 elif page == '🗓️ 캘린더':
-    page_header('Calendar', '날짜별 일정 확인')
-    focus = st.date_input('표시할 달', agent.korea_now().date(), key='calendar_month')
-    year, month = focus.year, focus.month
-    with agent.DB_LOCK:
-        rows = agent._session_query(f'{year:04d}-{month:02d}-01', f'{year:04d}-{month:02d}-{calendar.monthrange(year,month)[1]:02d}')
-    by_day = {}
-    for r in rows:
-        label = f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)"
-        by_day.setdefault(int(r['work_date'][-2:]), []).append((label, domain_class(r['domain'])))
-    today = agent.korea_now().date()
-    cells = ['<div class="todo-cal-wrap"><table class="todo-cal"><thead><tr>']
-    for w in ['월','화','수','목','금','토','일']:
-        cells.append(f'<th>{w}</th>')
-    cells.append('</tr></thead><tbody>')
-    weeks=calendar.Calendar(firstweekday=0).monthdayscalendar(year,month)
-    for week in weeks:
-        cells.append('<tr>')
-        for col, day in enumerate(week):
-            if not day:
-                cells.append('<td class="out"></td>')
-                continue
-            classes = ['sat' if col == 5 else 'sun' if col == 6 else '']
-            if date(year, month, day) == today:
-                classes.append('today')
-            items = by_day.get(day, [])
-            events = ''.join(f'<small class="{cls}">{html.escape(label)}</small>' for label, cls in items[:4])
-            if len(items) > 4:
-                events += f'<small class="more">+{len(items) - 4}개 더보기</small>'
-            cells.append(f'<td class="{" ".join(c for c in classes if c)}"><span class="cal-day">{day}</span>{events}</td>')
-        cells.append('</tr>')
-    cells.append('</tbody></table></div>')
-    st.markdown(''.join(cells),unsafe_allow_html=True)
-    st.caption('읽기 전용 달력. 수정은 AI 채팅에서 진행해.')
+    render_calendar(todo_details_html, todo_edit_fields)
 
 elif page == '🎯 Quest Log':
     page_header('Quest Log', '할 일과 수행 회차 관리')
@@ -344,7 +496,7 @@ elif page == '🎯 Quest Log':
     with agent.DB_LOCK:
         # Page navigation must not replace the chat's latest query targets.
         result=agent._read_quest_log({'date':day.isoformat()},agent.AgentContextV26())
-        todos = {row['id']: dict(row) for row in agent.active_todos()}
+        todos = {row['id']: row for row in quest_todos_with_dates()}
     if not result['sessions']:
         st.info('이 날짜에 등록된 수행 일정이 없어.')
         if not todos:
@@ -356,10 +508,11 @@ elif page == '🎯 Quest Log':
         quest_card(todos[todo_id], sessions)
     other_ids = [tid for tid in todos if tid not in sessions_by_todo]
     if other_ids:
+        dates = {tid: quest_date_label(todos[tid]) for tid in other_ids}
         selected = st.selectbox('다른 TODO 확인', other_ids, index=None, placeholder='TODO 선택',
-                                format_func=lambda tid: f"{todos[tid]['title']} · TODO ID:{tid}")
+                                format_func=lambda tid: f"{dates[tid]} · {todos[tid]['title']} · TODO ID:{tid}")
         if selected is not None:
-            quest_card(todos[selected], [])
+            quest_card(todos[selected], [], date_label=dates[selected])
 
 else:
     page_header('TODO 목록', '할 일 세부사항 확인과 수정')
@@ -375,9 +528,10 @@ else:
                        '마감':r['deadline'],'진행 상태':r['progress'],
                        '세부 할 일':detail_summary(r)} for r in rows],
                      hide_index=True,use_container_width=True)
-        st.markdown('##### 세부사항')
+        st.markdown('##### TODO 수정')
         for r in rows:
-            with st.expander(f"{r['title']} · TODO ID:{r['id']} · {detail_summary(r)}"):
+            reviewing = bool(st.session_state.get(f"todo_{r['id']}_edit_review"))
+            with st.expander(f"{r['title']} · TODO ID:{r['id']} · {detail_summary(r)}", expanded=reviewing):
                 st.markdown(f'<div class="quest-card">{todo_details_html(r)}</div>',
                             unsafe_allow_html=True)
                 todo_edit_panel(r)

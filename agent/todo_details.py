@@ -39,10 +39,14 @@ def _unquote(value):
 
 
 def _find_target(target):
-    target = target.removesuffix('의').strip()
-    typed = _TODO_ID.fullmatch(target)
-    column, key = ('id', int(typed[1])) if typed else ('title', _unquote(target))
-    return db.execute(f'SELECT * FROM todo WHERE {column}=? AND canceled=0 ORDER BY id', (key,)).fetchall()
+    # Prefer an exact title (e.g. "정기 회의") before stripping a possessive particle.
+    for name in dict.fromkeys((target.strip(), target.removesuffix('의').strip())):
+        typed = _TODO_ID.fullmatch(name)
+        column, key = ('id', int(typed[1])) if typed else ('title', _unquote(name))
+        rows = db.execute(f'SELECT * FROM todo WHERE {column}=? AND canceled=0 ORDER BY id', (key,)).fetchall()
+        if rows:
+            return rows
+    return []
 
 
 def _apply_request(ctx, row, request, reply):

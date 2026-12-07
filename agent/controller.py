@@ -14,12 +14,15 @@ from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
 from agent.actions import (_SCHEDULE_TITLE_METADATA, _audit_unchanged_registration, _domain_in_text, _revalidate_pending,
                            _registration_domain, _schedule_title)
-from agent.readers import _date, _snapshot, _explicit_ids
+from agent.readers import _date, _snapshot, _explicit_ids, editable_todos_on
 from agent.turn_state import NAMED_RENAME, Intent, active_operation, classify_turn, clear_work, tool_matches_intent
-from agent.field_edit import FIELDS, SUPPORTED, explicit_field_label, field_value, parse_field_changes, split_edit_answer
+from agent.registration_edit import registration_edit_turn
+from agent.creation_conflict import MOVE_EXISTING, NEW_TIME, suggested_times, validate_new_time
+from agent.actions import stage_single_creation
+from agent.field_edit import FIELDS, SUPPORTED, NAMED_DEADLINE, explicit_field_label, field_value, parse_field_changes, split_edit_answer
 from agent.actions import _stage_scoped_sessions, _stage_session_fields
 from agent.time_values import clock_value, duration_minutes, shifted_start
-from agent.todo_details import detail_turn
+from agent.todo_details import detail_turn, _find_target
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -635,7 +638,7 @@ def _revise_registration(ctx, fields, changes):
     ctx.pending = None
     ctx.registration_question = None
     try:
-        return _stage_create(ctx.draft['fields'], ctx)
+        return _stage_create(ctx.draft['fields'], ctx, previous_move=(previous[1] or {}).get('conflict_move'))
     except (AgentError, ValueError, TypeError, sqlite3.Error):
         ctx.draft, ctx.pending, ctx.registration_question = previous
         raise
@@ -859,11 +862,68 @@ _OPEN_NAMED_EDIT = re.compile(rf'{_EDIT_DAY}(?:의|에)?\s+(.+?)\s+(?:일정|회
 _OPEN_ID_EDIT = re.compile(
     rf'(TODO|회차|세션)\s*(?:ID\s*[:：#]?\s*)?(\d+)(?:번)?(?:을|를)?\s*{_EDIT_COMMAND}', re.I)
 _FIELD_TARGET_ID = re.compile(r'(TODO|회차|세션)?\s*ID\s*[:：#]?\s*(\d+)[.!]?', re.I)
+_PICK_DAY = (r'(?:오늘|내일|모레|(?:이번\s*주\s*|다음\s*주\s*)?[월화수목금토일]요일'
+             r'|\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}[/.]\d{1,2})')
+_EDIT_WISH = r'(?:수정|편집|변경)(?:\s*(?:해\s*(?:줘|주세요)|할\s*(?:거야|래|게)|하고\s*싶어))?'
+_TODO_NOUN = r'(?:TODO|투두|할\s*일)'
+_PICK_TODO = re.compile(
+    rf'(?:(?P<day>{_PICK_DAY})(?:의|에)?\s*)?(?:{_TODO_NOUN}(?:\s*목록(?:에서)?)?(?:을|를)?\s*{_EDIT_WISH}'
+    rf'|(?:수정|편집|변경)할\s*{_TODO_NOUN}(?:\s*(?:목록|리스트))?(?:을|를)?'
+    r'(?:\s*(?:보여|알려|조회해)\s*(?:줘|주세요)?)?)[.!?]?', re.I)
+_EDIT_SCOPE_QUESTION = '수정할 TODO를 어떻게 찾을까? 날짜에서 선택하거나 전체 TODO에서 선택해 줘.'
+
+
+def _pick_todos_for_day(ctx, value=None, *, notice=''):
+    day, rows = None, []
+    if value:
+        try:
+            day = _date(value)
+            if ctx.ui_mode != 'streamlit':
+                rows = editable_todos_on(day)
+        except AgentError as exc:
+            notice = str(exc)
+    if ctx.ui_mode == 'streamlit' and not notice:
+        ctx.field_edit_draft = None
+        return _reply(ctx, 'calendar_ready', '캘린더에서 날짜를 누르고 수정할 TODO를 골라 줘.',
+                      calendar_day=day or _now_date().isoformat())
+    ctx.field_edit_draft = {'kind': 'todo', 'filter_day': day, 'selected': None, 'field': None,
+                            'candidates': {r['id']: dict(r) for r in rows}}
+    return _field_edit_question(ctx, notice)
+
+
+def _choose_edit_scope(ctx, text):
+    """Consume a scope answer only while the chat is waiting for that choice."""
+    answer = re.sub(r'\s+', '', text).casefold().rstrip('.!?')
+    by_date = re.fullmatch(r'(?:날짜(?:별)?|달력|캘린더)(?:에서|로)?(?:선택)?|1번?', answer)
+    all_todos = re.fullmatch(r'전체(?:todo|투두|할일)?(?:목록)?(?:에서|으로)?(?:선택)?|2번?', answer)
+    explicit_day = re.fullmatch(_PICK_DAY, text)
+    if not (by_date or all_todos or explicit_day):
+        return None
+    day = text if explicit_day else ctx.field_edit_draft.get('requested_day')
+    ctx.field_edit_draft = None
+    ctx.last_user_text = text
+    ctx.messages.append({'role': 'user', 'content': text})
+    if all_todos:
+        return _reply(ctx, 'calendar_ready', '전체 TODO 목록에서 수정할 항목을 골라 줘.',
+                      calendar_scope='전체 TODO 목록')
+    return _pick_todos_for_day(ctx, day)
 
 
 def _field_edit_question(ctx, error=None):
     draft = ctx.field_edit_draft
-    if draft['selected'] is None:
+    if 'filter_day' in draft and draft['selected'] is None:
+        day, choices = draft['filter_day'], draft['candidates']
+        if not choices:
+            draft.update(stage='date', expected_input='date')
+            question = (f'{day}에 해당하는 수정 가능한 TODO가 없어. 다른 날짜를 골라 줘.' if day else
+                        '어느 날짜의 TODO를 수정할까? 날짜를 고르거나 채팅에 입력해 줘. 예: 내일, 12월 13일')
+        else:
+            draft.update(stage='target', expected_input='target')
+            question = f'{day}에 해당하는 TODO {len(choices)}개 중 수정할 항목을 골라 줘.'
+            if ctx.ui_mode != 'streamlit':
+                question += '\n' + '\n'.join(f"{n}. {r['title']} (TODO ID:{r['id']})"
+                                            for n, r in enumerate(choices.values(), 1))
+    elif draft['selected'] is None:
         draft.update(stage='target', expected_input='target', old_value=None)
         choices = '\n'.join(
             (f"{number}. {row['title']} ({row['domain']}, TODO ID:{row['id']})"
@@ -907,6 +967,18 @@ def _begin_field_edit(ctx, kind, rows, *, error=None, requested_title=None):
 
 def _field_edit_row(kind, target_id):
     return _session(target_id) if kind == 'session' else _todo(target_id)
+
+
+def _begin_deadline_edit(match, ctx):
+    rows = [r for r in _find_target(match['target']) if r['progress'] != '완료']
+    if not rows:
+        return _reply(ctx, 'needs_information', '마감일을 변경할 TODO를 찾지 못했어. 제목이나 TODO ID로 다시 요청해 줘.')
+    ctx.field_edit_draft = {'kind': 'todo', 'candidates': {r['id']: dict(r) for r in rows},
+                            'selected': rows[0]['id'] if len(rows) == 1 else None, 'field': 'deadline'}
+    if len(rows) == 1 and match['value']:
+        return _continue_field_edit(match['value'], ctx)
+    ctx.field_edit_draft['requested_deadline'] = match['value']
+    return _field_edit_question(ctx)
 
 
 def _direct_field_edit(raw, ctx):
@@ -962,6 +1034,12 @@ def _continue_field_edit(raw, ctx):
     kind = draft['kind']
     preset_changes = None
     if draft['selected'] is None:
+        if 'filter_day' in draft:
+            answer = raw.strip().rstrip('.!')
+            if re.fullmatch(_PICK_DAY, answer):
+                return _pick_todos_for_day(ctx, answer)
+            if not draft['candidates']:
+                return _field_edit_question(ctx)
         if kind == 'session' and re.fullmatch(_EDIT_DAY, raw.rstrip('.!')):
             day = _date(raw.rstrip('.!'))
             return _begin_field_edit(ctx, kind, [_session(row['id']) for row in _session_query(day, day)])
@@ -982,10 +1060,18 @@ def _continue_field_edit(raw, ctx):
                 target = matches[0]
         if target not in snapshots:
             return _field_edit_question(ctx, '수정 대상을 하나로 확인하지 못했어.')
+        if 'filter_day' in draft:
+            day = draft['filter_day']
+            current = next((r for r in editable_todos_on(day) if r['id'] == target), None)
+            if current is None or dict(current) != snapshots[target]:
+                return _pick_todos_for_day(ctx, day, notice='조회 뒤 항목이 바뀌어서 목록을 새로 확인했어.')
         draft['selected'] = target
-        if not draft.get('requested_title'):
+        if draft.get('requested_deadline'):
+            raw = draft.pop('requested_deadline')
+        elif draft.get('requested_title'):
+            preset_changes = {'title': draft['requested_title']}
+        else:
             return _field_edit_question(ctx)
-        preset_changes = {'title': draft['requested_title']}
     target_id = draft['selected']
     previous = draft['candidates'][target_id]
     try:
@@ -1830,11 +1916,67 @@ def _direct_named_delete(raw, ctx):
     return None
 
 
-def agent_turn_v26(raw, ctx, *, client=None):
+def _creation_conflict_turn(text, ctx, state):
+    args = ctx.draft['fields']
+    stage = state['stage']
+    old = state['original']
+    choose_new = text == NEW_TIME or re.fullmatch(r'새\s*일정(?:의)?\s*(?:시간|시각)(?:을)?\s*바꿔(?:줘)?', text)
+    choose_old = text == MOVE_EXISTING or re.fullmatch(r'기존\s*(?:일정|회차)(?:만|을|를)?\s*옮겨(?:줘)?', text)
+    answer = re.sub(r'(?:으로|로)(?:\s*(?:옮겨|바꿔)(?:줘)?)?[.!]?$', '', text).strip()
+    dated = re.fullmatch(rf'({_PICK_DAY})(?:에)?\s+(.+)', answer)
+    clock = clock_value(dated[2] if dated else answer)
+    intent = classify_turn(text).intent
+    if not (choose_new or choose_old or clock) and intent in {
+            Intent.CREATE, Intent.UPDATE, Intent.READ, Intent.DELETE, Intent.COMPOUND}:
+        clear_work(ctx)
+        return None
+    ctx.last_user_text = text
+    ctx.messages.append({'role': 'user', 'content': text})
+    if intent == Intent.CANCEL:
+        clear_work(ctx)
+        return _reply(ctx, 'cancelled', '등록을 취소했어. 기존 회차도 그대로야.')
+    if choose_new or choose_old:
+        if choose_old and state['blocked']:
+            return _reply(ctx, 'needs_information', state['blocked'] + ' 새 일정의 시간을 골라 줘.')
+        moving = bool(choose_old)
+        state['stage'] = 'move' if moving else 'new'
+        state['choices'] = suggested_times(args, state, moving=moving)
+        label = f"‘{old['title']}’의 {old['work_date']} 회차" if moving else f"새 일정 ‘{args['title']}’"
+        question = f'{label}의 새 시작 시각을 골라 줘. 직접 입력해도 돼.'
+        if state['choices']:
+            question += ' 가능한 시각은 ' + ', '.join(state['choices']) + '야.'
+        else:
+            question += ' 추천할 빈 시간이 없어.'
+        ctx.draft_question = question
+        return _reply(ctx, 'needs_information', question)
+    if clock:
+        try:
+            day = _date(dated[1]) if dated else args['date']
+            if stage == 'move':
+                if day != old['work_date']:
+                    return _reply(ctx, 'needs_information', f"기존 회차는 {old['work_date']} 안에서 옮길 시각을 골라 줘.")
+                return stage_single_creation(args, ctx, move={'original': old, 'time': clock})
+            candidate = args | {'date': day, 'time': clock}
+            validate_new_time(candidate)
+            return stage_single_creation(candidate, ctx)
+        except AgentError as exc:
+            return _reply(ctx, 'needs_information', str(exc) + ' 다른 시간을 선택하거나 취소해 줘.')
+    return _reply(ctx, 'needs_information', ctx.draft_question)
+
+
+def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
     """Resolve the turn against the active work before any slot is filled."""
     text = raw.strip()
-    if not text:
+    if not text and not registration_value:
         return None
+    conflict = (ctx.draft or {}).get('conflict')
+    if conflict and not registration_value:
+        resolution = _creation_conflict_turn(text, ctx, conflict)
+        if resolution is not None:
+            return resolution
+    revision = registration_edit_turn(text, ctx, _reply, form_value=registration_value)
+    if revision is not None or registration_value:
+        return revision
     try:
         detail = detail_turn(text, ctx, _reply)
         if detail is not None:
@@ -1845,6 +1987,45 @@ def agent_turn_v26(raw, ctx, *, client=None):
     decision = classify_turn(text, awaiting_title=bool(ctx.title_edit_draft or
                              field.get('field') == 'title' and field.get('stage') == 'value'))
     intent = decision.intent
+    if field.get('stage') == 'scope':
+        selected = _choose_edit_scope(ctx, text)
+        if selected:
+            return selected
+        if intent in {Intent.UNKNOWN, Intent.APPROVE, Intent.AMBIGUOUS}:
+            ctx.messages.append({'role': 'user', 'content': text})
+            return _reply(ctx, 'needs_information', _EDIT_SCOPE_QUESTION)
+        if intent != Intent.CANCEL:
+            ctx.field_edit_draft = None
+    picker = _PICK_TODO.fullmatch(text)
+    bare_edit = (re.fullmatch(_EDIT_WISH + r'[.!?]?', text) and not active_operation(ctx)
+                 and (not ctx.last_displayed_list or ctx.last_displayed_list['kind'] == 'todo'))
+    if picker or bare_edit:
+        clear_work(ctx)
+        _forget_list(ctx)
+        ctx.last_read_session = ctx.last_deleted_session_todo = None
+        ctx.last_user_text = text
+        ctx.messages.append({'role': 'user', 'content': text})
+        requested_day = picker['day'] if picker else None
+        if ctx.ui_mode == 'streamlit':
+            ctx.field_edit_draft = {'kind': 'todo', 'stage': 'scope', 'field': None,
+                                    'selected': None, 'requested_day': requested_day}
+            return _reply(ctx, 'needs_information', _EDIT_SCOPE_QUESTION)
+        return _pick_todos_for_day(ctx, requested_day)
+    deadline_request = NAMED_DEADLINE.fullmatch(text)
+    if deadline_request and intent != Intent.COMPOUND:
+        clear_work(ctx)
+        _forget_list(ctx)
+        ctx.last_read_session = ctx.last_deleted_session_todo = None
+        ctx.last_user_text = text
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _begin_deadline_edit(deadline_request, ctx)
+    if (ctx.pending and ctx.pending['args'].get('moves') and
+            re.fullmatch(r'(?:(?:네가|니가|너가|알아서|자동으로|직접)\s*)*'
+                         r'(?:(?:수행\s*)?(?:일정|회차)(?:를|도)?\s*)?(?:조정|재배치|옮겨)'
+                         r'\s*(?:해)?\s*(?:줘|주세요)[.!?]?', text)):
+        ctx.messages.append({'role': 'user', 'content': text})
+        ctx.approval_reconfirm = False
+        return _reply(ctx, 'awaiting_user_approval', ctx.pending['summary'], summary=ctx.pending['summary'])
     new_schedule = intent == Intent.CREATE and bool(_schedule_title(text))
     deleted_todo, ctx.last_deleted_session_todo = ctx.last_deleted_session_todo, None
     evidence = _user_evidence(text)

@@ -64,6 +64,28 @@ def _date(value, *, required=True):
     raise AgentError(f'날짜를 해석하지 못했어: {raw}')
 
 
+def editable_todos_on(day):
+    """One editable TODO per row, including ongoing periods and overnight work."""
+    return db.execute("""
+        WITH planned_days AS (
+            SELECT todo_id, work_date FROM work_sessions
+            UNION ALL SELECT todo_id, work_date FROM selected_pattern_dates
+        ), spans AS (
+            SELECT todo_id, MIN(work_date) AS first_day, MAX(work_date=:day) AS on_day
+            FROM planned_days GROUP BY todo_id
+        )
+        SELECT t.* FROM todo t LEFT JOIN spans p ON p.todo_id=t.id
+        WHERE t.canceled=0 AND COALESCE(t.progress,'')!='완료' AND (
+            t.schedule_date=:day OR t.deadline=:day OR p.on_day=1
+            OR :day BETWEEN COALESCE(NULLIF(t.schedule_date,''), p.first_day) AND t.deadline
+            OR t.id IN (SELECT todo_id FROM work_sessions
+                        WHERE work_date<:day AND (work_date=date(:day,'-1 day') OR minutes>1440)
+                        AND datetime(work_date || ' ' || start_time, minutes || ' minutes') > datetime(:day))
+        )
+        ORDER BY t.id
+    """, {'day': day}).fetchall()
+
+
 def _range(start, end):
     start = _date(start)
     end = _date(end)
@@ -131,13 +153,18 @@ def _snapshot(row):
             row['minutes'], row['location'], row['fixed'])
 
 
-def _session_query(start, end, *, todo_id=None, project=None, title=None, include_completed=False):
+def _session_query(start, end, *, todo_id=None, project=None, title=None, include_completed=False, include_overlaps=False):
     sql = '''SELECT s.*, t.title, t.domain, t.project, t.canceled, t.progress
              FROM work_sessions s JOIN todo t ON s.todo_id=t.id
-             WHERE s.work_date BETWEEN ? AND ?'''
+             WHERE (s.work_date BETWEEN ? AND ?'''
     params = [start, end]
+    if include_overlaps:
+        sql += """ OR (s.work_date < ? AND datetime(s.work_date || ' ' || s.start_time,
+                       s.minutes || ' minutes') > datetime(?))"""
+        params.extend([start, start])
+    sql += ')'
     if not include_completed:
-        sql += " AND t.canceled=0 AND t.progress!='완료'"
+        sql += " AND t.canceled=0 AND COALESCE(t.progress,'')!='완료'"
     if todo_id is not None:
         sql += ' AND s.todo_id=?'
         params.append(_int(todo_id, 'TODO ID'))

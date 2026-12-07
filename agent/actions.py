@@ -11,6 +11,9 @@ from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now
 from services.legacy import dateparse, session_collision, session_rows, session_valid, timeparse
 from services.calendar import format_session_interval
 from agent.time_values import HOUR_NUMBER, MINUTE_NUMBER, clock_value, extract_duration
+from agent.deadlines import overdue_sessions, plan_deadline
+from agent.creation_conflict import conflict_state, creation_collision, validate_move
+from agent.daily_range import apply_range
 from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _explicit_ids, _LEADING_LIST_POSITION)
 
 @dataclass
@@ -86,7 +89,8 @@ def _change_summary(action, args, rows=None):
         after = f"{new['work_date']} {format_session_interval(new)} ({new['minutes']}분)"
         location = (f" / 장소 {old['location'] or '미정'} → {args['location'] or '미정'}"
                     if 'location' in args else '')
-        return f"'{old['title']}' 회차 {old['id']}번: {before} → {after}{location}"
+        lock = (' / 고정 여부 → ' + ('고정' if args['fixed'] else '유동')) if 'fixed' in args else ''
+        return f"'{old['title']}' 회차 {old['id']}번: {before.replace('~', '–')} → {after.replace('~', '–')}{location}{lock}"
     if action == 'create_recurring_sessions':
         return (f"기존 TODO {args['todo_id']}번에 수행 회차 추가: "
                 f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
@@ -94,7 +98,8 @@ def _change_summary(action, args, rows=None):
     if action == 'create_recurring_todo':
         return (f"반복 TODO 등록: {args['title']} ({args['domain']}), "
                 f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
-                f"회당 {args['minutes']}분, 총 {len(args['dates'])}회")
+                f"회당 {args['minutes']}분, 총 {len(args['dates'])}회"
+                + (f" / 장소 {args['location']}" if args.get('location') else ''))
     if action == 'create_todo':
         when = ' / 시간 미정'
         if args.get('date'):
@@ -102,9 +107,22 @@ def _change_summary(action, args, rows=None):
             end = start + timedelta(minutes=args['minutes'])
             end_label = end.strftime('%H:%M' if end.date() == start.date() else '%Y-%m-%d %H:%M')
             when = f" / {args['date']} {args['time']}~{end_label} / {args['minutes']}분"
-        return f"TODO 등록: {args['title']} ({args['domain']}){when}"
+        elif args.get('minutes'):
+            when += f" / {args['minutes']}분"
+        details = [f"TODO 등록: {args['title']} ({args['domain']}){when}"]
+        for key, label in (('deadline', '마감일'), ('deadline_time', '마감 시각'), ('location', '장소'),
+                           ('project', '프로젝트'), ('content', '내용')):
+            if args.get(key):
+                details.append(f"{label} · {args[key]}")
+        if args.get('fixed'):
+            details.append('고정 일정')
+        return '\n\n'.join(details)
     if action == 'update_todo':
         old = db.execute('SELECT * FROM todo WHERE id=?',(args['todo_id'],)).fetchone()
+        if old and args['changes'].keys() & {'deadline', 'deadline_time'}:
+            labels = {'deadline': '마감일', 'deadline_time': '마감 시각'}
+            return f"{old['title']} (TODO ID:{old['id']}) · " + ', '.join(
+                f"{labels.get(k, k)} {old[k] or '없음'} → {v or '없음'}" for k, v in args['changes'].items())
         diffs = [f"{k}: {old[k] if old else '?'} → {v}" for k,v in args['changes'].items()]
         return f"TODO {args['todo_id']}번 수정: " + '; '.join(diffs)
     return f'{action}: '+json.dumps(args,ensure_ascii=False)
@@ -118,8 +136,9 @@ def _stage(action, args, ctx, rows=None, snapshots=None, *, delete_scope=None, s
     ctx.pending = {'action':action,'args':args,'summary':summary,'snapshots':snapshots or {}}
     if delete_scope is not None:
         ctx.pending['delete_scope'] = delete_scope
-    print('\nAI > 변경 제안: '+summary)
-    print('AI > 승인하려면 "응", 취소하려면 "취소", 조건을 바꾸려면 자연어로 말해줘.')
+    if ctx.ui_mode == 'cli':
+        print('\nAI > 변경 제안: '+summary.replace('–', '~'))
+        print('AI > 승인하려면 "응", 취소하려면 "취소", 조건을 바꾸려면 자연어로 말해줘.')
     return {'status':'awaiting_user_approval','action':action,'summary':summary,
             'instruction':'DB는 아직 변경되지 않았음. 사용자 승인 또는 조건 변경을 기다려야 함.'}
 
@@ -281,7 +300,7 @@ def _stage_reschedule(a, ctx, *, confirmed_move=None):
 
 def _stage_session_fields(ctx, row, changes):
     """Stage a Python-validated selection without widening the LLM tool schema."""
-    if row['fixed'] or str(row['todo_fixed']) in ('1', 'True'):
+    if (row['fixed'] and changes.get('fixed') is not False) or str(row['todo_fixed']) in ('1', 'True'):
         raise AgentError('고정 일정은 자동으로 변경할 수 없어.')
     d = _date(changes.get('work_date', row['work_date']))
     t = _time(changes.get('start_time', row['start_time']))
@@ -298,6 +317,8 @@ def _stage_session_fields(ctx, row, changes):
     args = {'session_id':row['id'],'date':d,'time':t,'minutes':minutes}
     if 'location' in changes:
         args['location'] = location
+    if 'fixed' in changes:
+        args['fixed'] = changes['fixed']
     return _stage('reschedule_session', args, ctx,
                   snapshots={row['id']:_snapshot(row), 'todo':dict(_todo(row['todo_id']))})
 
@@ -613,7 +634,7 @@ def _registration_domain(title, fallback):
     return fallback or 'Lifestyle'
 
 
-def _stage_create(a, ctx):
+def _stage_create(a, ctx, *, previous_move=None):
     """정보 부족 시 DB를 만지지 않고 질문. 모델이 만들어낸 날짜/시간/분은 폐기."""
     old_fields = ctx.draft['fields'] if ctx.draft and ctx.draft.get('intent') == 'create_todo' else {}
     fields = dict(old_fields)
@@ -690,8 +711,9 @@ def _stage_create(a, ctx):
         r'일정\s*(?:을|를|에|으로)?\s*(?:추가|등록|넣어|만들|잡아)', raw))
     fields['scheduled_request'] = scheduled_request
     if todo_only:
+        fields['scheduled_request'] = False  # Keep the user's unscheduled choice through the next answer.
         if d and not deadline:
-            deadline = d  # 날짜만 있는 TODO는 마감일로 보존
+            fields['deadline'] = deadline = d  # 날짜만 있는 TODO는 마감일로 보존
         d, t = '', ''
         fields['date'] = ''
         fields['time'] = ''
@@ -720,24 +742,66 @@ def _stage_create(a, ctx):
         if not ok:
             fields.pop('time',None)
             return _need_info(ctx,'create_todo',fields,f'{reason} 다른 시작 시간을 알려줄래?')
-        conflict, reason = session_collision(d,t,minutes,loc,None)
-        if conflict:
-            fields.pop('time',None)
-            return _need_info(ctx,'create_todo',fields,f'{conflict["title"]} 일정과 겹쳐 ({reason}). 다른 시작 시간을 알려줄래?')
     args = {'title':title,'content':str(fields.get('content') or '')[:1000],
             'domain':domain,'deadline':deadline,'deadline_time':deadline_time,
             'date':d,'time':t,'minutes':minutes,'location':loc,
             'project':str(fields.get('project') or '')[:100], 'fixed':bool(fields.get('fixed') or False)}
+    return stage_single_creation(args, ctx, previous_move=previous_move)
+
+
+def stage_single_creation(args, ctx, *, move=None, previous_move=None):
+    if not move:
+        row, reason = creation_collision(args)
+        if row and previous_move and previous_move['original']['id'] == row['id']:
+            move = previous_move
+        elif row:
+            state, question = conflict_state(args, row, reason)
+            ctx.pending = None
+            result = _need_info(ctx, 'create_todo', args, question)
+            ctx.draft['conflict'] = state
+            return result
+    if move:
+        original = move['original']
+        validate_move(args, original, move['time'])
     ctx.draft = None
     ctx.draft_question = ''
-    return _stage('create_todo',args,ctx)
+    summary = _change_summary('create_todo', args)
+    if move:
+        updated = original | {'start_time': move['time']}
+        before = format_session_interval(original).replace('~', '–')
+        after = format_session_interval(updated).replace('~', '–')
+        summary = (f"‘{original['title']}’ · {original['work_date']} 회차 ID {original['id']}만 이동\n\n"
+                   f"{before} → {after}\n\n{summary}")
+    result = _stage('create_todo', args, ctx, summary=summary)
+    if move:
+        ctx.pending['conflict_move'] = move
+    return result
 
 
 def _stage_update(a, ctx, *, verified_selection=False):
     todo = _verified_todo(a, ctx, verified_selection=verified_selection)
     clean = _clean_todo_changes(todo, a.get('changes'))
-    return _stage('update_todo',{'todo_id':todo['id'],'changes':clean},ctx,
-                  snapshots={'todo':dict(todo)})
+    return _stage_todo_edit('update_todo', todo, clean, ctx)
+
+
+def _stage_todo_edit(action, todo, changes, ctx, *, summary=None):
+    args = {'todo_id': todo['id'], 'changes': changes}
+    snapshots = {'todo': dict(todo)}
+    if changes.keys() & {'deadline', 'deadline_time'}:
+        moves = plan_deadline(todo, changes)
+        summary = summary or _change_summary(action, args)
+        if moves:
+            args['moves'] = moves
+            before = {row['id']: row for row in session_rows(todo['id'])}
+            lines = []
+            for move in moves:
+                sid = move['session_id']
+                old = before[sid]
+                snapshots[sid] = _snapshot(old)
+                lines.append(f"- 회차 ID:{sid} · {old['work_date']} {old['start_time']} → "
+                             f"{move['date']} {move['time']} ({old['minutes']}분)")
+            summary += f"\n\n새 마감에 맞춰 수행 회차 {len(moves)}개를 함께 옮겨.\n" + '\n'.join(lines)
+    return _stage(action, args, ctx, snapshots=snapshots, summary=summary)
 
 
 def _clean_todo_changes(todo, changes):
@@ -765,19 +829,12 @@ def _clean_todo_changes(todo, changes):
             clean[key]=value
         else:
             clean[key]=str(value or '')[:1000]
-    _validate_todo_deadline(todo, clean)
     return clean
 
 
 def _validate_todo_deadline(todo, changes):
-    deadline = changes.get('deadline',todo['deadline'] or '')
-    deadline_time = changes.get('deadline_time',todo['deadline_time'] or '')
-    if deadline:
-        cutoff = datetime.strptime(deadline+' '+(deadline_time or '23:59'),'%Y-%m-%d %H:%M')
-        for s in session_rows(todo['id']):
-            end = datetime.strptime(s['work_date']+' '+s['start_time'],'%Y-%m-%d %H:%M')+timedelta(minutes=s['minutes'])
-            if end>cutoff:
-                raise AgentError('기존 수행 회차가 새 마감일을 넘어서. 먼저 회차를 조정해 줘.')
+    if overdue_sessions(todo, changes)[1]:
+        raise AgentError('기존 수행 회차가 새 마감일을 넘어서. 최신 일정으로 조정안을 다시 확인해 줘.')
 
 
 def _todo_delete_children(todo_id):
@@ -820,6 +877,11 @@ def _stage_create_session(a,ctx):
         raise AgentError('사용자가 말하지 않은 소요 시간을 추측할 수 없어.')
     minutes = _int(known_minutes,'소요 시간',1,1440)
     loc = str(a.get('location') or todo['location'] or '')[:100]
+    return stage_selected_session(todo, d, t, minutes, loc, bool(a.get('fixed') or False), ctx)
+
+
+def stage_selected_session(todo, d, t, minutes, loc, fixed, ctx):
+    """Stage a session after a chat or form has resolved the parent and input values."""
     ok,reason=session_valid(d,t,minutes,todo['deadline'],todo['deadline_time'])
     if not ok:
         raise AgentError(reason)
@@ -827,8 +889,10 @@ def _stage_create_session(a,ctx):
     if conflict:
         raise AgentError(f'일정 충돌: {conflict["title"]} ({reason})')
     return _stage('create_session',{'todo_id':todo['id'],'date':d,'time':t,'minutes':minutes,
-                                    'location':loc,'fixed':bool(a.get('fixed') or False)},ctx,
-                  snapshots={'todo':dict(todo)})
+                                    'location':loc,'fixed':fixed},ctx,
+                  snapshots={'todo':dict(todo)},
+                  summary=f"{todo['title']} · 수행 회차 추가 · {d} {t} · {minutes}분 · {loc or '장소 미정'} · "
+                          + ('고정' if fixed else '유동'))
 
 
 def _check_todo_snapshot(p):
@@ -843,7 +907,7 @@ def _commit_pending(ctx):
     """LLM이 아닌 Python만 승인된 DB 쓰기를 수행한다. 실패하면 롤백."""
     with DB_LOCK:
         p = ctx.pending
-        if not p or ctx.approval_reconfirm:
+        if not p or ctx.approval_reconfirm or (ctx.registration_question or {}).get('kind') == 'edit_create':
             return {'status':'no_pending','message':'승인할 변경 제안이 없어.'}
         ctx.pending = None
         return _apply_pending(ctx, p)
@@ -858,6 +922,8 @@ def _revalidate_pending(p):
             raise AgentError('승인 대기 중 수행 회차가 변경됐어. 삭제/수정을 중단했어.')
     _check_todo_snapshot(p)
     action, args = p['action'], p['args']
+    if action == 'create_session' and p.get('expect_no_sessions') and session_rows(args['todo_id']):
+        raise AgentError('화면을 연 뒤 회차가 바뀌었어. 최신 일정을 확인해 줘.')
     if action == 'delete_sessions_by_ids':
         scope = p.get('delete_scope')
         rows = [dict(row) for row in _delete_scope_rows(scope)] if scope else None
@@ -870,7 +936,22 @@ def _revalidate_pending(p):
                 or p.get('delete_scope') != _todo_delete_children(args['todo_id'])):
             raise AgentError('미리보기 이후 연결 회차나 선택 날짜가 바뀌었어. 다시 확인해 줘.')
     elif action in ('update_todo', 'update_todo_details') and args['changes'].keys() & {'deadline', 'deadline_time'}:
-        _validate_todo_deadline(_todo(args['todo_id'], active=False), args['changes'])
+        todo = _todo(args['todo_id'], active=False)
+        if args.get('moves'):
+            if plan_deadline(todo, args['changes']) != args['moves']:
+                raise AgentError('승인 대기 중 가능한 시간이 바뀌었어. 마감일 변경을 다시 요청해 줘.')
+        else:
+            _validate_todo_deadline(todo, args['changes'])
+
+
+def validate_creation_schedule(args, days):
+    for day in days:
+        ok, reason = session_valid(day, args['time'], args['minutes'], args.get('deadline', ''), args.get('deadline_time', ''))
+        if not ok:
+            raise AgentError(f'{day}: {reason}')
+        conflict, reason = session_collision(day, args['time'], args['minutes'], args['location'], None)
+        if conflict:
+            raise AgentError(f"{day}: {conflict['title']} 일정과 충돌해 ({reason})")
 
 
 def _apply_pending(ctx, p):
@@ -897,7 +978,7 @@ def _apply_pending(ctx, p):
             result=f'수행 회차 {cur.rowcount}개를 삭제했어. TODO 자체는 유지했어.'
         elif action=='reschedule_session':
             s=_session(a['session_id'])
-            if s['fixed'] or str(s['todo_fixed']) in ('1','True'):
+            if (s['fixed'] and a.get('fixed') is not False) or str(s['todo_fixed']) in ('1','True'):
                 raise AgentError('고정 일정은 변경할 수 없어.')
             ok,reason=session_valid(a['date'],a['time'],a['minutes'],s['deadline'],s['deadline_time'])
             if not ok:
@@ -910,11 +991,15 @@ def _apply_pending(ctx, p):
                        (a['date'],a['time'],a['minutes'],s['id']))
             if 'location' in a:
                 db.execute('UPDATE work_sessions SET location=? WHERE id=?', (location, s['id']))
+            if 'fixed' in a:
+                db.execute('UPDATE work_sessions SET fixed=? WHERE id=?', (int(a['fixed']), s['id']))
             result=f"회차 {s['id']}번을 {a['date']} {a['time']}으로 변경했어."
             if a['minutes'] != s['minutes']:
                 result = f"'{s['title']}' 회차의 소요 시간을 {a['minutes']}분으로 수정했어."
             elif 'location' in a:
                 result = f"'{s['title']}' 회차의 장소를 {location or '미정'}으로 수정했어."
+            elif 'fixed' in a:
+                result = f"'{s['title']}' 회차 {s['id']}번의 고정 여부를 수정했어."
         elif action=='reschedule_plan':
             checked = _validate_reschedule_plan(a['edits'])
             for sid, v in checked.items():
@@ -957,18 +1042,15 @@ def _apply_pending(ctx, p):
                            (todo['id'],day,a['time'],a['minutes'],a['location']))
             ctx.last_todo_id=todo['id']
             result=f"'{todo['title']}'에 {len(days)}개 수행 회차를 등록했어. 캘린더 탭에서 확인해 줘."
+        elif action == 'edit_daily_range':
+            apply_range(_todo(a['todo_id']), a)
+            result = f"반복 기간을 {a['start']} ~ {a['end']}로 변경했어."
         elif action=='create_recurring_todo':
             # 한 번의 트랜잭션에서 TODO + 모든 Work Session을 원자적으로 등록한다.
             days = a['dates']
             if not days or len(days) > 60 or days != _repeat_dates(a['start_date'], a['end_date']):
                 raise AgentError('반복 날짜 범위가 유효하지 않아. 최대 60일이야.')
-            for day in days:
-                ok, why = session_valid(day, a['time'], a['minutes'], '', '')
-                if not ok:
-                    raise AgentError(f'{day}: {why}')
-                conflict, why = session_collision(day, a['time'], a['minutes'], a['location'], None)
-                if conflict:
-                    raise AgentError(f"{day}: {conflict['title']} 일정과 충돌해 ({why})")
+            validate_creation_schedule(a, days)
             cur = db.execute('''INSERT INTO todo(title,content,domain,deadline,periodicity,rhythm,progress,complexity,detail,subtasks,notes,energy,minutes,project,storage,location,start_time,deadline_time,schedule_date,fixed,work_pattern,daily_minutes,weekly_count,pattern_weekdays,duration_mode)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (a['title'],'',a['domain'],'','반복','매일','미진행','단순한 TODO',0,'[]','','보통',a['minutes'],'','Weekly Timetable',a['location'],a['time'],'','',0,'매일',a['minutes'],0,'','daily'))
@@ -979,13 +1061,16 @@ def _apply_pending(ctx, p):
             ctx.last_todo_id=todo_id
             result=f"{a['title']}을(를) {a['start_date']}~{a['end_date']} 매일 {a['time']}에 총 {len(days)}회 등록했어. 캘린더 탭에서 확인할 수 있어."
         elif action=='create_todo':
+            move = p.get('conflict_move')
+            if move:
+                original = move['original']
+                validate_move(a, original, move['time'])
+                changed = db.execute('UPDATE work_sessions SET start_time=? WHERE id=? AND todo_id=? AND work_date=?',
+                                     (move['time'], original['id'], original['todo_id'], original['work_date']))
+                if changed.rowcount != 1:
+                    raise AgentError('선택한 회차가 바뀌어서 등록을 중단했어.')
             if a['date']:
-                ok,reason=session_valid(a['date'],a['time'],a['minutes'],a['deadline'],a['deadline_time'])
-                if not ok:
-                    raise AgentError(reason)
-                conflict,reason=session_collision(a['date'],a['time'],a['minutes'],a['location'],None)
-                if conflict:
-                    raise AgentError('일정 충돌로 등록할 수 없어: '+reason)
+                validate_creation_schedule(a, [a['date']])
             cur=db.execute('''INSERT INTO todo(title,content,domain,deadline,periodicity,rhythm,progress,complexity,detail,subtasks,notes,energy,minutes,project,storage,location,start_time,deadline_time,schedule_date,fixed,work_pattern,daily_minutes,weekly_count,pattern_weekdays,duration_mode)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (a['title'],a['content'],a['domain'],a['deadline'],'일회성','','미진행','단순한 TODO',0,'[]','','보통',a['minutes'],a['project'],'Weekly Timetable',a['location'],a['time'],a['deadline_time'],'',int(a['fixed']),'직접 지정' if a['date'] else 'AI 자동 분배',0,0,'','session' if a['date'] else 'total'))
@@ -993,19 +1078,27 @@ def _apply_pending(ctx, p):
             if a['date']:
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
                            (todo_id,a['date'],a['time'],a['minutes'],a['location'],int(a['fixed'])))
-            ctx.last_todo_id=todo_id
             result=f"TODO {todo_id}번에 '{a['title']}' ({a['domain']})을 등록했어."
             if a['date']:
                 result += f" {a['date']} {a['time']}부터 {a['minutes']}분이야."
+            if move:
+                result += f" ‘{original['title']}’의 {original['work_date']} 회차만 {move['time']}로 옮겼어."
         elif action in ('update_todo', 'update_todo_details'):
             row = _todo(a['todo_id'], active=action == 'update_todo')
             if row['canceled']:
                 raise AgentError('취소된 TODO는 수정할 수 없어.')
+            for move in a.get('moves', []):
+                cur = db.execute('UPDATE work_sessions SET work_date=?, start_time=? WHERE id=? AND todo_id=?',
+                                 (move['date'], move['time'], move['session_id'], row['id']))
+                if cur.rowcount != 1:
+                    raise AgentError('승인한 회차를 찾지 못했어.')
             for key,value in a['changes'].items():
                 db.execute(f'UPDATE todo SET {key}=? WHERE id=?',(value,a['todo_id']))
             result=f"TODO {a['todo_id']}번의 {', '.join(a['changes'])} 항목을 수정했어."
             if action == 'update_todo_details':
                 result = '저장했어. ' + p['summary']
+            elif a.get('moves'):
+                result = f"‘{row['title']}’ 마감과 수행 회차 {len(a['moves'])}개의 일정을 함께 변경했어."
         elif action in ('complete_todo','cancel_todo'):
             _todo(a['todo_id'])
             if action=='complete_todo':
@@ -1042,9 +1135,10 @@ def _apply_pending(ctx, p):
             n = db.execute('SELECT COUNT(*) FROM work_sessions WHERE id IN (' + ','.join('?' for _ in a['session_ids']) + ')', a['session_ids']).fetchone()[0]
             if n != 0: raise AgentError('삭제 후 검증 실패')
         elif action == 'reschedule_session':
-            verify = db.execute('SELECT work_date,start_time,minutes,location FROM work_sessions WHERE id=?',(a['session_id'],)).fetchone()
+            verify = db.execute('SELECT work_date,start_time,minutes,location,fixed FROM work_sessions WHERE id=?',(a['session_id'],)).fetchone()
             if (not verify or (verify['work_date'],verify['start_time'],verify['minutes']) != (a['date'],a['time'],a['minutes'])
-                    or ('location' in a and verify['location'] != a['location'])):
+                    or ('location' in a and verify['location'] != a['location'])
+                    or ('fixed' in a and verify['fixed'] != int(a['fixed']))):
                 raise AgentError('변경 후 검증 실패')
         elif action == 'reschedule_plan':
             for e in a['edits']:
@@ -1070,13 +1164,27 @@ def _apply_pending(ctx, p):
             verify = db.execute('SELECT title,minutes FROM todo WHERE id=?',(todo_id,)).fetchone()
             if not verify or (verify['title'],verify['minutes']) != (a['title'],a['minutes']):
                 raise AgentError('등록 후 검증 실패')
+            if move and dict(_session(original['id'])) != original | {'start_time': move['time']}:
+                raise AgentError('회차 이동 확인에 실패해서 등록을 되돌렸어.')
         elif action in ('update_todo', 'update_todo_details'):
             verify = db.execute('SELECT * FROM todo WHERE id=?',(a['todo_id'],)).fetchone()
             if not verify or any(verify[k] != v for k,v in a['changes'].items()):
                 raise AgentError('수정 후 검증 실패')
+            if a.get('moves'):
+                _validate_todo_deadline(verify, {})
+                for move in a['moves']:
+                    s = db.execute('SELECT * FROM work_sessions WHERE id=?', (move['session_id'],)).fetchone()
+                    if not s or (s['todo_id'], s['work_date'], s['start_time']) != (verify['id'], move['date'], move['time']):
+                        raise AgentError('회차 이동 후 검증 실패')
+                    conflict, why = session_collision(s['work_date'], s['start_time'], s['minutes'],
+                                                      s['location'], s['todo_id'], exclude_session_id=s['id'])
+                    if conflict:
+                        raise AgentError(f"회차 ID:{s['id']} 충돌로 변경을 되돌렸어. {why}")
         elif action == 'create_session':
-            verify = db.execute('SELECT work_date,start_time,minutes FROM work_sessions WHERE id=?',(cur.lastrowid,)).fetchone()
-            if not verify or (verify['work_date'],verify['start_time'],verify['minutes']) != (a['date'],a['time'],a['minutes']):
+            verify = db.execute('SELECT todo_id,work_date,start_time,minutes,location,fixed FROM work_sessions WHERE id=?',
+                                (cur.lastrowid,)).fetchone()
+            if cur.rowcount != 1 or not verify or tuple(verify) != (
+                    a['todo_id'], a['date'], a['time'], a['minutes'], a['location'], int(a['fixed'])):
                 raise AgentError('회차 등록 후 검증 실패')
         elif action == 'delete_todo':
             if db.execute('SELECT 1 FROM todo WHERE id=?',(a['todo_id'],)).fetchone():
@@ -1089,6 +1197,7 @@ def _apply_pending(ctx, p):
     if action == 'update_todo_details':
         ctx.detail_todo_id = a['todo_id']
     if action in ('create_todo', 'create_recurring_todo'):
+        ctx.last_todo_id = todo_id
         # 새 TODO 바로 다음 턴에서 세부 할 일이나 노트를 받을 수 있게 대상을 기억한다.
         ctx.detail_todo_id = ctx.detail_offer = todo_id
         result += '\n\n' + DETAIL_OFFER

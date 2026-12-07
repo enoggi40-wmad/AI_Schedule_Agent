@@ -7,6 +7,41 @@ from pathlib import Path
 from config import DATA_DIR
 from database.connection import db, korea_now
 
+
+def quest_todos_with_dates():
+    """Keep the TODO list order and prefer confirmed sessions over older planning dates."""
+    return db.execute("""
+        WITH sessions AS (
+            SELECT todo_id, MIN(date(work_date)) AS first_day,
+                   MAX(CASE WHEN minutes > 0 THEN
+                       COALESCE(date(work_date || ' ' || start_time, minutes || ' minutes', '-1 second'), date(work_date))
+                       ELSE date(work_date) END) AS last_day
+            FROM work_sessions GROUP BY todo_id
+        ), planned AS (
+            SELECT todo_id, MIN(date(work_date)) AS first_day, MAX(date(work_date)) AS last_day
+            FROM selected_pattern_dates GROUP BY todo_id
+        )
+        SELECT t.*, s.first_day AS first_session, s.last_day AS last_session,
+               p.first_day AS first_planned, p.last_day AS last_planned
+        FROM todo t LEFT JOIN sessions s ON s.todo_id=t.id LEFT JOIN planned p ON p.todo_id=t.id
+        WHERE t.canceled=0 ORDER BY t.id
+    """).fetchall()
+
+
+def quest_date_label(todo):
+    for start, end, prefix in ((todo['first_session'], todo['last_session'], ''),
+                               (todo['first_planned'], todo['last_planned'], '예정 ')):
+        if start:
+            return prefix + (f'{start} ~ {end}' if end and end != start else start)
+    start, deadline = todo['schedule_date'], todo['deadline']
+    if start:
+        label = f'예정 {start}'
+        if deadline and deadline != start:
+            label += f' · 마감 {deadline}'
+        return label
+    return f'마감 {deadline}' if deadline else '일정 미정'
+
+
 def format_session_interval(row):
     try:
         start = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}")

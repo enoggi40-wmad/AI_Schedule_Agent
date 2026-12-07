@@ -31,6 +31,12 @@ SUPPORTED = {
 }
 
 _CHANGE_SUFFIX = re.compile(r'\s*(?:변경|수정|바꿔|조정)(?:\s*해)?(?:\s*(?:줘|주세요))?$')
+_DAY = (r'(?:\d{4}-\d{1,2}-\d{1,2}|(?:(?:\d{4}년\s*)?\d{1,2}월\s*)?\d{1,2}일'
+        r'|오늘|내일|모레|(?:이번|다음)\s*주\s*[월화수목금토일]요일)')
+NAMED_DEADLINE = re.compile(
+    rf'(?P<target>.+?)\s+(?:마감\s*(?:날짜|일)?|기한)(?:을|를|은|는)?\s*'
+    rf'(?P<value>(?:{_DAY}\s*에서\s*)?{_DAY})?\s*(?:으로|로|까지)?\s*'
+    r'(?:변경|수정|바꿔|조정|앞당겨|늦춰|미뤄)(?:\s*해)?(?:\s*(?:줘|주세요))?[.!?]?')
 
 
 def split_edit_answer(raw):
@@ -80,6 +86,17 @@ def parse_field_changes(row, field, text, *, command=False):
         if value is not None and 1 <= value <= 1440:
             return {field: value}
     elif kind == 'date':
+        if field == 'deadline':
+            old, sep, new = text.partition('에서')
+            if sep:
+                if parse_field_changes(row, field, old.strip())[field] != row[field]:
+                    raise AgentError(f"현재 마감일은 {row[field] or '미설정'}이야. 새 마감일을 알려줘.")
+                text = new.strip()
+            day = re.fullmatch(r'(\d{1,2})일', text)
+            if day:
+                if not row[field]:
+                    raise AgentError('새 마감일의 월과 일을 함께 알려줘.')
+                return {field: _date(f"{row[field][:7]}-{day[1]}")}
         if re.fullmatch(r'오늘|내일|모레|(?:이번|다음)\s*주\s*[월화수목금토일]요일|'
                         r'\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일', text):
             return {field: _date(text)}

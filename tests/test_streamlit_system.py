@@ -138,6 +138,8 @@ class Client:
                 if kind == "button":
                     self.elements[element.button.label] = element.button
                 elif kind in {"chat_input", "radio", "date_input"}:
+                    if kind == "radio" and element.radio.label != "화면":
+                        continue
                     self.elements[kind] = getattr(element, kind)
                     if kind == "radio" and element.radio.HasField("raw_value"):
                         self.radio_value = element.radio.raw_value
@@ -183,7 +185,7 @@ async def verify_clients(port, database, report):
         check("chat reads the exact 240-minute interval", "16:00~20:00 졸업작품제작 (240분)" in a.markdown[-1], "MEDIUM")
         check("chat renders a next-day end", midnight_end in a.markdown[-1], "MEDIUM")
         await a.run(page=CALENDAR)
-        calendar = next((text for text in a.markdown if "<table" in text), "")
+        calendar = "\n".join(text for text in a.markdown if 'class="cal-events"' in text)
         check("calendar reads only the seeded events", all(title in calendar for title in ("데이터베이스 수업", "졸업작품제작", "야간 검토")), "MEDIUM")
         check("calendar renders exact intervals including midnight",
               "16:00~20:00" in calendar and "240분" in calendar and midnight_end in calendar, "MEDIUM")

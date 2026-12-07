@@ -133,14 +133,17 @@ def session_valid(work_date, start_time, minutes, deadline, deadline_time):
     if start < korea_now().replace(tzinfo=None):
         return False, '이미 지난 수행 시간이야.'
     if deadline:
-        cutoff = datetime.strptime(f"{deadline} {deadline_time or '23:59'}", '%Y-%m-%d %H:%M')
+        try:
+            cutoff = datetime.strptime(f"{deadline} {deadline_time or '23:59'}", '%Y-%m-%d %H:%M')
+        except (ValueError, TypeError):
+            return False, 'TODO의 마감일과 마감 시각을 먼저 확인해줘.'
         if end > cutoff:
             return False, '수행 종료가 마감 시각을 넘어서.'
     return True, ''
 
 
 def session_collision(work_date, work_time, minutes, location, todo_id, exclude_session_id=None,
-                      *, planned_times=None):
+                      *, planned_times=None, exclude_session_ids=()):
     """확정된 수행 회차와의 겹침/등록된 이동 시간 충돌 검사."""
     start = datetime.fromisoformat(f'{work_date}T{work_time}')
     end = start + timedelta(minutes=int(minutes))
@@ -148,8 +151,8 @@ def session_collision(work_date, work_time, minutes, location, todo_id, exclude_
     for row in db.execute("""SELECT s.*, t.title FROM work_sessions s
         JOIN todo t ON s.todo_id=t.id
         WHERE (s.work_date BETWEEN ? AND ? OR (s.work_date<? AND s.minutes>1440))
-        AND t.canceled=0 AND t.progress!='완료' """, (previous, end.date().isoformat(), previous)).fetchall():
-        if exclude_session_id is not None and row['id'] == exclude_session_id:
+        AND t.canceled=0 AND COALESCE(t.progress,'')!='완료' """, (previous, end.date().isoformat(), previous)).fetchall():
+        if row['id'] == exclude_session_id or row['id'] in exclude_session_ids:
             continue
         other_time = (planned_times or {}).get(row['id'], row['start_time'])
         try:
