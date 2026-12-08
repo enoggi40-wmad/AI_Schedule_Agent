@@ -651,9 +651,15 @@ def _domain_in_text(raw):
 
 
 def _registration_domain(title, fallback):
-    if re.search(r'수업|강의|과제|시험\s*(?:공부|준비)|(?:중간|기말)\s*고사', title):
+    if re.search(r'수업|강의|과제|시험\s*(?:공부|준비)|(?:중간|기말)\s*고사|공부|스터디|복습|예습|학습|자격증', title):
         return 'Class Study'
-    return fallback or 'Lifestyle'
+    if fallback:
+        return fallback
+    if re.search(r'면접|취업|자소서|이력서|인턴|회사|출근|업무|알바', title):
+        return 'Careers'
+    if re.search(r'친구|가족|엄마|아빠|부모님|생신|생일|데이트|모임|약속', title):
+        return 'Relationship'
+    return 'Lifestyle'
 
 
 def _stage_create(a, ctx, *, previous_move=None):

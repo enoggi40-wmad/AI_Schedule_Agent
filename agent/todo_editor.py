@@ -6,8 +6,8 @@ check, the transaction, the post-write verification and the audit log are shared
 """
 import sqlite3
 
-from agent.actions import (AgentContextV26, _audit, _clean_todo_changes, _commit_pending, _stage, _stage_session_fields,
-                           _stage_simple_todo, _stage_todo_edit, stage_selected_session)
+from agent.actions import (AgentContextV26, _audit, _clean_todo_changes, _commit_pending, _stage, _stage_scoped_sessions,
+                           _stage_session_fields, _stage_simple_todo, _stage_todo_edit, stage_selected_session)
 from agent.daily_range import plan_range
 from agent.readers import AgentError, _date, _int, _session, _snapshot, _time
 from database.connection import DB_LOCK, STATES, db
@@ -124,6 +124,19 @@ def propose_delete(snapshot):
         return ctx
 
 
+def propose_session_delete(todo_snapshot, session_snapshot):
+    """Stage removing one session (the TODO stays) for the confirmation step; nothing is written yet."""
+    with DB_LOCK:
+        _current(todo_snapshot)
+        row = _session(session_snapshot['id'])
+        if row['todo_id'] != todo_snapshot['id'] or _snapshot(row) != _snapshot(session_snapshot):
+            raise AgentError('화면을 연 뒤 일정이 바뀌었어. 다시 선택해 줘.')
+        ctx = AgentContextV26(ui_mode='streamlit')
+        ctx.last_user_text = f"{row['work_date']} {row['title']} 일정 삭제"
+        _stage_scoped_sessions({'start': row['work_date'], 'end': row['work_date'], 'ids': [row['id']]}, ctx)
+        return ctx
+
+
 def confirm(ctx):
     with DB_LOCK:
         return _apply(ctx)
@@ -141,6 +154,13 @@ def prepare_session_time(todo_snapshot, session_snapshot, start_time):
         ctx = AgentContextV26(ui_mode='streamlit')
         _stage_session_fields(ctx, row, {'start_time': start_time})
         return ctx
+
+
+def todo_snapshot(tid):
+    """The TODO row as stored now, for a form that must notice later changes."""
+    with DB_LOCK:
+        row = db.execute('SELECT * FROM todo WHERE id=? AND canceled=0', (tid,)).fetchone()
+        return dict(row) if row else None
 
 
 def schedule_rows(tid):

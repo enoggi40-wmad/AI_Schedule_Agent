@@ -145,7 +145,7 @@ def registration_edit_controls(pending, question, token):
         label = LABELS[field]
         with st.form('create_value_' + token):
             if field == 'domain':
-                value = st.selectbox(label, agent.DOMAINS, index=agent.DOMAINS.index(current))
+                value = st.selectbox(label, agent.DOMAINS, index=agent.DOMAINS.index(current), format_func=domain_label)
             elif field == 'fixed':
                 value = st.radio(label, ('유동', '고정'), index=int(current), horizontal=True)
             elif field in ('date', 'start_date', 'end_date', 'deadline'):
@@ -318,8 +318,8 @@ def quest_card(todo, sessions, *, date_label=None):
     for session in sessions:
         kind = {'CORE': '중요 · ', 'SUB': '보통 · ', '완료': '완료 · '}.get(session['quest_type'], '')
         meta = f"{kind}{session['minutes']}분" + (f" · {session['location']}" if session['location'] else '')
-        parts.append(f'<div class="sched-row"><span class="sched-time">'
-                     f'{html.escape(format_session_interval(session))}</span>'
+        interval = html.escape(format_session_interval(session)).replace('(T)', '<abbr title="다음 날">(T)</abbr>')
+        parts.append(f'<div class="sched-row"><span class="sched-time">{interval}</span>'
                      f'<span class="sched-meta">{html.escape(meta)}</span></div>')
     parts.append(todo_details_html(todo) + '</article>')
     st.markdown(''.join(parts), unsafe_allow_html=True)
@@ -360,7 +360,7 @@ def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
         if old_domain not in domains:
             domains.insert(0, old_domain)
         domain = left.selectbox('분류' if list_fields else '분야', domains, key=f'todo_{tid}_domain',
-                                index=domains.index(old_domain), format_func=lambda value: value or '미지정')
+                                index=domains.index(old_domain), format_func=lambda value: domain_label(value) or '미지정')
         old_deadline = iso_value(snapshot['deadline'], date)
         deadline = right.date_input('마감일 변경', old_deadline,
                                     key=f'todo_{tid}_deadline', help='저장을 누르면 마감일과 함께 옮길 일정을 확인할 수 있어.')
@@ -477,6 +477,73 @@ def _records(edited):
     return [{key: None if pd.isna(value) else value for key, value in row.items()} for row in rows]
 
 
+def _home_propose(tid, build):
+    """Build the same proposal the calendar and the to-do list build; it is saved only after 승인."""
+    try:
+        st.session_state['_home_review'] = (uuid4().hex, tid, build())
+    except (agent.AgentError, ValueError) as exc:
+        st.session_state['_home_notice'] = ('error', plain(str(exc)))
+
+
+def _home_decide(token, approve):
+    review = st.session_state.get('_home_review')
+    if not review or review[0] != token:
+        return
+    st.session_state.pop('_home_review')
+    if not approve:
+        st.session_state['_home_notice'] = ('info', '바꾸지 않았어요.')
+        return
+    try:
+        todo_editor.confirm(review[2])
+        st.session_state['_home_notice'] = ('success', '저장했어요.')
+    except agent.AgentError as exc:
+        st.session_state['_home_notice'] = ('error', plain(str(exc)))
+
+
+def home_edit(tid, sessions):
+    """수정 under a card on the 오늘 screen: time, length, title and 분류, or removing this one session."""
+    review = st.session_state.get('_home_review')
+    if review and review[1] == tid:
+        token, _, proposal = review
+        with st.container(border=True):
+            st.markdown('**변경 제안 (아직 저장되지 않음)**\n\n' + plain(proposal.pending['summary']))
+            yes, no = st.columns(2)
+            yes.button('승인', key=f'home_yes_{token}', type='primary', use_container_width=True,
+                       on_click=_home_decide, args=(token, True))
+            no.button('취소', key=f'home_no_{token}', use_container_width=True, on_click=_home_decide, args=(token, False))
+        return
+    snapshot = todo_editor.todo_snapshot(tid)
+    if snapshot is None or snapshot['progress'] == '완료':
+        return
+    rows = {row['id']: row for row in todo_editor.schedule_rows(tid)}
+    with st.expander('수정'):
+        for session in sessions:
+            original = rows.get(session['id'])
+            if original is None or session.get('quest_type') == '완료':
+                continue
+            with st.form(f"home_session_{original['id']}"):
+                st.caption('이 일정 · ' + format_session_interval(original))
+                when, start, length = st.columns(3)
+                day = when.date_input('날짜', date.fromisoformat(original['work_date']), format='YYYY-MM-DD')
+                clock = start.time_input('시작', time.fromisoformat(original['start_time']), step=300)
+                minutes = length.number_input('분', min_value=5, max_value=1440, value=int(original['minutes']), step=10)
+                if st.form_submit_button('변경 제안 보기'):
+                    _home_propose(tid, lambda: todo_editor.prepare_schedule(
+                        snapshot, original, day.isoformat(), clock.strftime('%H:%M'), int(minutes),
+                        original['location'] or '', todo_editor.is_fixed(original['fixed'])))
+                    st.rerun()
+            st.button('이 일정 삭제', key=f"home_delete_{original['id']}",
+                      on_click=_home_propose, args=(tid, lambda o=original: todo_editor.propose_session_delete(snapshot, o)))
+        with st.form(f'home_todo_{tid}'):
+            title = st.text_input('제목', snapshot['title'] or '')
+            domains = list(agent.DOMAINS)
+            domain = st.selectbox('분류', domains, index=domains.index(snapshot['domain'])
+                                  if snapshot['domain'] in domains else 0, format_func=domain_label)
+            if st.form_submit_button('변경 제안 보기'):
+                _home_propose(tid, lambda: todo_editor.prepare_edit(snapshot, {'title': title, 'domain': domain}))
+                st.rerun()
+
+
 def today_view():
     """Remaining work first, finished work folded, other TODOs last."""
     page_header('오늘', '할 일과 일정')
@@ -495,9 +562,13 @@ def today_view():
         sessions_by_todo.setdefault(session['todo_id'], []).append(session)
     remaining = [tid for tid in sessions_by_todo if todos[tid]['progress'] != '완료']
     done = [tid for tid in sessions_by_todo if tid not in remaining]
+    notice = st.session_state.pop('_home_notice', None)
+    if notice:
+        getattr(st, notice[0])(notice[1])
     if remaining:
         for tid in remaining:
             quest_card(todos[tid], sessions_by_todo[tid])
+            home_edit(tid, sessions_by_todo[tid])
     elif done:
         st.success('이 날짜의 일정을 모두 끝냈어.')
     else:
@@ -570,7 +641,8 @@ if page == TODAY:
                                                      detail_form[2].strip() and '노트: ' + detail_form[2].strip())
                                    if part) or '세부 할 일 입력'
         if user_text or registration_value:
-            display_text = user_text or '값 지우기'
+            # A value picked in the proposal form is shown in the words of the screen ('공부', not 'Class Study').
+            display_text = (plain(user_text) if registration_value else user_text) or '값 지우기'
             st.session_state.chat_log.append(('user', display_text))
             with st.chat_message('user'):
                 st.markdown(display_text)
@@ -600,6 +672,9 @@ if page == TODAY:
                     else:
                         response = result.get('question') or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.'
                     response = plain(response)  # no internal ID numbers or jargon on screen
+                    if '(T)' in response and not st.session_state.get('_t_hint'):
+                        st.session_state['_t_hint'] = True  # explained once per visit
+                        response += '\n\n_(T) = 다음 날_'
                     st.markdown(response)
                     st.session_state.chat_log.append(('assistant', response))
                     if result and result.get('status') == 'calendar_ready':

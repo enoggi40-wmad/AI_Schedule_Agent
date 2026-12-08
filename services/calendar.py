@@ -50,7 +50,9 @@ def format_session_interval(row):
         end = start + timedelta(minutes=row['minutes'])
     except (ValueError, TypeError, OverflowError):
         return f"{row['start_time']} (종료 시각 확인 필요)"
-    end_label = end.strftime('%H:%M' if start.date() == end.date() else '%Y-%m-%d %H:%M')
+    # Ending after midnight: '22:15~01:15(T)', (T) = the next day.
+    days = (end.date() - start.date()).days
+    end_label = end.strftime('%H:%M' if days == 0 else '%H:%M(T)' if days == 1 else '%Y-%m-%d %H:%M')
     return f"{row['start_time']}~{end_label}"
 
 

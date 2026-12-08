@@ -8,7 +8,7 @@ from services.legacy import session_collision, session_valid
 
 
 NEW_TIME = '새 일정 시간 바꾸기'
-MOVE_EXISTING = '기존 회차만 옮기기'
+MOVE_EXISTING = '기존 일정만 옮기기'
 
 
 def creation_collision(args, *, exclude=None, planned_times=None):

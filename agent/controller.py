@@ -151,6 +151,11 @@ def ollama_chat_v26(messages):
         raise AgentError('Ollama 응답 형식이 잘못됐어.')
     return result['message']
 _REAL_CLIENT = ollama_chat_v26
+NO_PENDING_TEXT = '지금 저장할 변경 내용이 없어요. 무엇을 바꿀지 다시 말해 주세요. 예: 내일 공부 일정을 오후 3시로 옮겨줘'
+# A yes/no question in the model's own words, with no proposal behind it: '응' would find nothing to approve.
+_CONFIRM_ASK = re.compile(r'(?:할|볼|줄|드릴|추가할|등록할|바꿀|수정할|삭제할|옮길|설정할)까요?\s*\?|\(\s*예\s*:|["“]\s*네\s*["”]|네\s*/\s*아니|예\s*/\s*아니|["“]\s*네\s*[,.!]|정보가\s*맞으면|라고\s*말씀해|라고\s*말해\s*주')
+FAKE_QUESTION_TEXT = ('그 요청은 아직 바로 바꿀 수 있는 형태로 이해하지 못했어요. 무엇을 어떻게 바꿀지 한 문장으로 말해 주세요. '
+                      '예: 내일 데이터 베이스 공부 분류를 공부로 바꿔줘')
 
 
 def _reader_on(client):
@@ -2185,7 +2190,7 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
         clear_work(ctx)
         return _reply(ctx, 'cancelled', '진행 중인 요청을 취소했어. DB는 그대로야.')
     if intent == Intent.APPROVE and not ctx.pending and current not in {Intent.CREATE, Intent.UPDATE}:
-        return _reply(ctx, 'no_pending', '승인할 변경 제안이 없어.')
+        return _reply(ctx, 'no_pending', NO_PENDING_TEXT)
     field_revision = ctx.pending and ctx.pending.get('field_edit')
     opening_edit = (_OPEN_DAY_EDIT.fullmatch(text) or _OPEN_NAMED_EDIT.fullmatch(text)
                     or _OPEN_ID_EDIT.fullmatch(text) or _ORDINAL_EDIT.fullmatch(text)
@@ -2591,6 +2596,8 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
                 return fallback
             if not answer:
                 answer='일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.'
+            if not ctx.pending and _CONFIRM_ASK.search(answer):
+                answer = FAKE_QUESTION_TEXT
             if re.search(r'등록했|삭제했|변경했|수정했|완료했|저장했', answer):
                 answer='아직 DB 변경이 확인되지 않았어. 먼저 실제 일정을 조회하고 승인받아야 해.'
             return _reply(ctx,'answered',answer)

@@ -81,6 +81,28 @@ def main():
             assert len(rows("todo")) == len(before[0]) + 1
             assert any("등록했어" in message for role, message in app.session_state.chat_log if role == "assistant")
 
+            # 4b. 수정 under a card: a proposal first, saved only after 승인; 분류 is shown in Korean.
+            before = rows("todo"), rows("work_sessions")
+            domain_box = next(s for s in app.selectbox if s.label == "분류")
+            assert "Careers" in domain_box.options or "진로·일" in domain_box.options
+            domain_box.set_value("Class Study")
+            proposals = [b for b in app.button if b.label == "변경 제안 보기"]
+            proposals[1].click().run()  # card order: 보고서 마무리 (session form, 할 일 form), then 합창 연습
+            assert not app.exception, app.exception
+            shown = "\n".join(m.value for m in app.main.markdown)
+            assert "진로·일 → 공부" in shown and "Careers" not in shown, shown
+            assert (rows("todo"), rows("work_sessions")) == before, "nothing is saved before approval"
+            next(b for b in app.button if b.label == "승인").click().run()
+            assert not app.exception, app.exception
+            with closing(sqlite3.connect(path)) as conn:
+                assert conn.execute("SELECT domain FROM todo WHERE id=31").fetchone()[0] == "Class Study"
+            # Removing one session asks once more; 취소 keeps it.
+            next(b for b in app.button if b.label == "이 일정 삭제").click().run()
+            assert not app.exception, app.exception
+            assert any("삭제" in m.value and "변경 제안" in m.value for m in app.main.markdown)
+            next(b for b in app.button if b.label == "취소" and b.key and b.key.startswith("home_no_")).click().run()
+            assert len(rows("work_sessions")) == len(before[1])
+
             # 5. The TODO list shows titles without the ID column.
             app.sidebar.radio[0].set_value("📋 할 일 목록").run()
             assert not app.exception, app.exception

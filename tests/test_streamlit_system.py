@@ -141,6 +141,8 @@ class Client:
                 elif kind in {"chat_input", "radio", "date_input"}:
                     if kind == "radio" and element.radio.label != "화면":
                         continue
+                    if kind == "date_input" and "date_input" in self.elements:
+                        continue  # the page's date picker comes first; card edit forms have their own
                     self.elements[kind] = getattr(element, kind)
                     if kind == "radio" and element.radio.HasField("raw_value"):
                         self.radio_value = element.radio.raw_value
@@ -180,11 +182,11 @@ async def verify_clients(port, database, report):
         initial = await a.run()
         await b.run()
         next_day = datetime.now(KST).date() + timedelta(days=1)
-        midnight_end = f"23:30~{next_day.isoformat()} 00:30"
+        midnight_end = "23:30~00:30"  # shown as 00:30(T): (T) = the next day
         check("two WebSocket sessions have distinct IDs", a.session_id and b.session_id and a.session_id != b.session_id)
         await a.run(text="오늘 일정 보여줘")
         check("chat reads the exact 240-minute interval", "16:00~20:00 졸업작품제작 (240분)" in a.markdown[-1], "MEDIUM")
-        check("chat renders a next-day end", midnight_end in a.markdown[-1], "MEDIUM")
+        check("chat renders a next-day end", midnight_end + "(T)" in a.markdown[-1], "MEDIUM")
         await a.run(page=CALENDAR)
         calendar = "\n".join(text for text in a.markdown if 'class="cal-events"' in text)
         check("calendar reads only the seeded events", all(title in calendar for title in ("데이터베이스 수업", "졸업작품제작", "야간 검토")), "MEDIUM")
@@ -211,7 +213,7 @@ async def verify_clients(port, database, report):
         proposed = await a.run(text="2번")
         check("deletion draft and ordinal survive rerun", "16:00 졸업작품제작" in a.markdown[-1] and "54" not in a.markdown[-1] and proposed == initial)  # session 54, shown without its ID
         foreign = await b.run(text="응")
-        check("session B cannot approve session A's proposal", "승인할 변경 제안이 없어" in b.markdown[-1] and foreign == initial, "CRITICAL")
+        check("session B cannot approve session A's proposal", "저장할 변경 내용이 없어요" in b.markdown[-1] and foreign == initial, "CRITICAL")
         await b.run(text="오늘 일정 삭제할거야")
         await b.run(text="2번")
         committed = await a.run(text="응")
@@ -257,7 +259,7 @@ async def verify_clients(port, database, report):
             check("new chat opens chat and clears only session A transcript",
                   "chat_input" in a.elements and "TODO ID:22 삭제해줘" not in a.markdown)
             check("new chat cancels session A proposal", await a.run(text="응") == reset
-                  and "승인할 변경 제안이 없어" in a.markdown[-1], "CRITICAL")
+                  and "저장할 변경 내용이 없어요" in a.markdown[-1], "CRITICAL")
             await b.run()
             check("new chat leaves session B transcript and proposal", any("변경 제안" in text for text in b.markdown))
             check("other session can still cancel and remains write-free",

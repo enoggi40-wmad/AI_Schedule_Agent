@@ -92,9 +92,9 @@ class ListAttributes(unittest.TestCase):
         app.checkbox(key=base+'_fixed').check()
         app.button(key='FormSubmitter:'+base+'-회차 변경 제안').click().run()
         self.assertFalse(app.exception)
-        # Session 62 is the one at 2026-12-15 10:00; the screen names it by date and time, not by ID.
-        self.assertIn("'작품' 2026-12-15 10:00", app.warning[-1].value)
-        self.assertNotIn('62', app.warning[-1].value.replace('2026-12-15', ''))
+        # Session 62 is the one a day after the first, at 10:00; the screen names it by date and time, not by ID.
+        self.assertIn(f"'작품' {self.day(1)} 10:00", app.warning[-1].value)
+        self.assertNotIn('62', app.warning[-1].value.replace(self.day(1), '').replace(self.day(4), ''))
         self.assertEqual(self.snapshot(), before)
         app.button(key='todo_41_edit_yes').click().run()
         expected = before[1][1] | dict(work_date=self.day(4), start_time='18:15', minutes=75, location='강의실', fixed=1)

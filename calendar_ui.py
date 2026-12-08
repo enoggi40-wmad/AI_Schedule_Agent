@@ -217,6 +217,9 @@ def render_calendar(details_html, render_fields):
     st.subheader(todo['title'])
     st.text(f"마감일 {todo['deadline'] or '미정'}  ·  {todo['progress'] or '미진행'}")
     st.markdown(f'<div class="quest-card">{details_html(todo)}</div>', unsafe_allow_html=True)
-    for s in shown:
-        st.text(f"{s['work_date']}  {format_session_interval(s)}  ·  {s['minutes']}분")
+    intervals = [format_session_interval(s) for s in shown]
+    for s, interval in zip(shown, intervals):
+        st.text(f"{s['work_date']}  {interval}  ·  {s['minutes']}분")
+    if any('(T)' in interval for interval in intervals):
+        st.caption('(T) = 다음 날')
     _edit_controls(todo, shown, render_fields)

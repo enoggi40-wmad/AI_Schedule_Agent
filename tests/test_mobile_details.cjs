@@ -188,7 +188,7 @@ async function test() {
     await cancel.click();
     await cancel.waitFor({ state: 'hidden' });
     await send('응');
-    await page.getByText('승인할 변경 제안이 없어.', { exact: true }).last().waitFor();
+    await page.getByText(/저장할 변경 내용이 없어요/).last().waitFor();
     check('cancel and duplicate approval preserve saved note', snapshot() === saved);
     // Reconnect as a fresh Streamlit session, then use its real navigation.
     await page.reload();

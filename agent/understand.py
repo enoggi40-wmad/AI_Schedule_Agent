@@ -16,12 +16,16 @@ from datetime import date, datetime, timedelta
 from database.connection import MODEL, OLLAMA_URL, db, korea_now
 from services.legacy import session_collision, session_valid
 from agent.readers import AgentError, _session, _session_query, _todo
-from agent.actions import (_clean_todo_changes, _need_info, _registration_domain, _stage_reschedule_plan,
+from agent.actions import (_clean_todo_changes, _need_info, _registration_domain, _stage, _stage_reschedule_plan,
                            _stage_scoped_sessions, _stage_session_fields, _stage_simple_todo, _stage_todo_edit,
                            _user_evidence, stage_single_creation)
 from agent.turn_state import clear_work
+from database.connection import DOMAINS
+from services.plain_text import DOMAIN_LABELS, domain_label
+from services.todo_details import checklist, checklist_changes, progress_label, split_items
 
-KINDS = ('create', 'move', 'resize', 'delete', 'complete', 'deadline', 'other')
+KINDS = ('create', 'move', 'resize', 'delete', 'complete', 'deadline', 'edit', 'other')
+FIELDS = ('domain', 'title', 'location', 'note', 'subtasks')
 WEEKDAYS = '월화수목금토일'
 SCHEMA = {
     'type': 'object',
@@ -36,6 +40,8 @@ SCHEMA = {
         'shift_minutes': {'type': 'integer'},
         'deadline': {'type': 'string'},
         'shift_days': {'type': 'integer'},
+        'field': {'type': 'string', 'enum': list(FIELDS)},
+        'value': {'type': 'string'},
     },
     'required': ['kind', 'targets'],
 }
@@ -115,9 +121,11 @@ kind:
 - delete: 일정 삭제·취소 ("지워", "취소해", "빼줘")
 - complete: 할 일을 끝냄 ("끝냈어", "다 했어", "완료")
 - deadline: 할 일의 마감 변경 ("마감 이틀 미뤄", "마감 금요일로")
-- other: 조회, 질문, 추천, 인사, 세부 할 일·노트·제목 수정, 그 밖의 것
+- edit: 할 일의 분류·제목·장소·노트·세부 할 일 바꾸기 ("분류 공부로 바꿔", "제목을 ~로 바꿔", "장소 도서관으로", "메모에 ~ 적어줘", "세부 할 일에 ~ 추가")
+- other: 조회, 질문, 추천, 인사, 그 밖의 것
 
-targets: 목록의 번호(s1, t2 …). move/resize/delete는 s번호, complete/deadline은 t번호. 해당하는 것을 모두 넣고, 모르면 [].
+targets: 목록의 번호(s1, t2 …). move/resize/delete는 s번호, complete/deadline/edit은 t번호(날짜를 말하면 그날의 s번호). 해당하는 것을 모두 넣고, 모르면 [].
+edit: field는 domain(분류)·title(제목)·location(장소)·note(노트·메모)·subtasks(세부 할 일) 중 하나. value는 사용자가 말한 새 값 그대로, 말하지 않았으면 넣지 않는다.
 date/time: 사용자가 말한 "새" 날짜(YYYY-MM-DD)·시각(HH:MM, 24시간). 말하지 않았으면 넣지 않는다. 오후 3시=15:00, 저녁 6시=18:00, 밤 9시=21:00.
 "같은 시간"이면 time을 넣지 않는다(코드가 기존 시각을 쓴다).
 minutes: 새 전체 길이(분). 2시간 반=150, 1시간=60. add_minutes: "30분 더"=30, "30분 줄여"=-30.
@@ -218,6 +226,8 @@ def _checked(p, text):
     if p['shift_minutes'] and not _CLOCK.search(text):
         p['time'] = ''  # '30분 일찍': the shift is the change, not a clock time the model worked out
     p['title'] = clean_title(p.get('title'))
+    p['field'] = p.get('field') if p.get('field') in FIELDS else ''
+    p['value'] = str(p.get('value') or '').strip()[:200]
     return p
 
 
@@ -260,8 +270,9 @@ def _named_todos(text, t_map):
     plain = _squash(text)
     found = [row for row in t_map.values() if len(_squash(row['title'])) >= 2 and _squash(row['title']) in plain]
     found.sort(key=lambda row: -len(row['title']))
-    return [row for row in found if not any(_squash(row['title']) in _squash(other['title']) and other is not row
-                                            for other in found)]
+    # '보고서' inside '보고서 제출' drops out; two TODOs with the same title both stay.
+    return [row for row in found if not any(_squash(row['title']) in _squash(other['title'])
+                                            and _squash(row['title']) != _squash(other['title']) for other in found)]
 
 
 def _mentioned(title, text, ctx):
@@ -462,12 +473,186 @@ def _ask_create(ctx, fields, question):
     return result
 
 
+# ---------------------------------------------------------------- a TODO's own fields: 분류, 제목, 장소, 노트, 세부 할 일
+
+_FIELD_CUES = (('domain', re.compile(r'분류|카테고리|종류|영역')),
+               ('subtasks', re.compile(r'세부\s*(?:할\s*일|항목|작업)|체크\s*리스트')),
+               ('note', re.compile(r'노트|메모')),
+               ('title', re.compile(r'제목|이름')),
+               ('location', re.compile(r'장소|위치')))
+FIELD_WORDS = {'domain': '분류', 'title': '제목', 'location': '장소', 'note': '노트', 'subtasks': '세부 할 일'}
+_DOMAIN_WORDS = (('Class Study', r'공부|수업|학교|강의|과제|시험|스터디|학업'),
+                 ('Careers', r'진로·일|진로|취업|커리어|회사|업무|알바|직장|일'),
+                 ('Relationship', r'사람·관계|사람|관계|친구|가족|모임'),
+                 ('Lifestyle', r'생활|운동|건강|취미|일상|집안일'))
+_DOMAIN_CHOICES = '공부 / 진로·일 / 사람·관계 / 생활'
+_CHANGE_VERB = re.compile(r'바꾸|바꿔|바꿀|변경|수정|고쳐|고치|추가|적어|넣어|써\s*줘|기록')
+_ANSWER_END = re.compile(r'\s*(?:(?:으로|로)\s*)?(?:바꿔\s*(?:줘|주세요)?|변경해\s*(?:줘|주세요)?|해\s*(?:줘|주세요)?|할래|할게|하자|'
+                         r'이요|요|이야|야)?[.!]?\s*$')
+
+
+def field_cue(text):
+    """The field the sentence names ('분류', '제목' …); '' when it names none or several."""
+    found = [name for name, cue in _FIELD_CUES if cue.search(text)]
+    return found[0] if len(found) == 1 else ''
+
+
+def _without_titles(text, todos):
+    for row in todos:
+        for name in {str(row['title']), _squash(row['title'])}:
+            if len(name) >= 2:
+                text = text.replace(name, ' ')
+    return text
+
+
+def domain_value(text, *, answer=False):
+    """'공부로 바꿔줘', '분류를 진로로' or the answer '공부' -> the stored domain name; '' when not said."""
+    folded = text.casefold()
+    for name in DOMAINS:
+        if name.casefold() in folded:
+            return name
+    for name, words in _DOMAIN_WORDS:
+        if answer and re.fullmatch(rf'\s*(?:{words})', _ANSWER_END.sub('', text)):
+            return name
+        if re.search(rf'(?:^|\s|분류(?:를|을|은|는|도)?)\s*(?:{words})\s*(?:으로|로)(?=\s|$|바|변|해|수)', text):
+            return name
+    return ''
+
+
+def _ieyo(word):
+    code = ord(str(word or ' ')[-1]) - 0xAC00
+    return '이에요' if 0 <= code < 11172 and code % 28 else '예요'
+
+
+def text_value(field, text):
+    """The new value written in a sentence ('장소 도서관으로 바꿔줘' -> '도서관'); '' when not written."""
+    if field == 'domain':
+        return domain_value(text)
+    if field == 'note':
+        match = (re.search(r'(?:노트|메모)\s*[:：]\s*(?P<value>.+)$', text, re.S)
+                 or re.search(r'(?:노트|메모)(?:에|를|을|는)?\s*(?P<value>.+?)\s*(?:이?라고)\s*(?:적어|써|저장|기록|남겨|해)', text))
+    elif field == 'subtasks':
+        cue = r'(?:세부\s*(?:할\s*일|항목|작업)|체크\s*리스트)'
+        match = (re.search(rf'{cue}\s*[:：]\s*(?P<value>.+)$', text, re.S)
+                 or re.search(rf'{cue}(?:에|로|으로|는)?\s*(?P<value>.+?)(?:을|를)?\s*(?:추가|넣어|넣)', text))
+    else:
+        cue = dict(_FIELD_CUES)[field].pattern
+        match = re.search(rf'(?:{cue})(?:을|를|은|는|도)?\s*[‘\'"“]?(?P<value>.+?)[’\'"”]?\s*(?:으로|로|에서)\s*'
+                          r'(?:바꿔|바꾸|변경|수정|고쳐|해|할래|하자)', text)
+    return match['value'].strip(' .,‘’\'"“”') if match else ''
+
+
+def answer_value(field, text):
+    """The whole reply is the value: '공부', '도서관으로', '자료 조사, 초안 작성'."""
+    if field == 'domain':
+        return domain_value(text, answer=True)
+    if field in ('title', 'location'):
+        value = re.sub(r'\s*(?:으로|로|에서)\s*(?:바꿔\s*(?:줘|주세요)?|해\s*(?:줘|주세요)?|할래|하자)?[.!]?\s*$', '', text.strip())
+        return value.strip(' .‘’\'"“”')
+    if field == 'note':
+        return re.sub(r'^\s*(?:노트|메모)\s*[:：]\s*', '', text).strip()
+    return text.strip()
+
+
+def _todo_label(todo):
+    """‘데이터 베이스 공부’(내일 13:00): the title and its next session, so same-name TODOs stay apart."""
+    row = db.execute('SELECT work_date, start_time FROM work_sessions WHERE todo_id=? AND work_date>=? '
+                     'ORDER BY work_date, start_time LIMIT 1', (todo['id'], korea_now().date().isoformat())).fetchone()
+    return f"‘{todo['title']}’" + (f"({when_label(row['work_date'], row['start_time'])})" if row else '')
+
+
+def _ask_value(ctx, todo, field, prefix=''):
+    ctx.understand_draft = {'kind': 'edit', 'tid': todo['id'], 'field': field}
+    label = _todo_label(todo)
+    if field == 'domain':
+        now = domain_label(todo['domain']) or '없음'
+        question = f"{label}의 분류를 무엇으로 바꿀까요? 지금은 {now}{_ieyo(now)}. ({_DOMAIN_CHOICES})"
+    elif field == 'title':
+        question = f"{label}의 새 제목을 알려 주세요."
+    elif field == 'location':
+        question = f"{label}의 장소를 어디로 바꿀까요? 예: 도서관"
+    elif field == 'note':
+        question = f"{label} 노트에 무엇을 적을까요?"
+    else:
+        question = f"{label}에 추가할 세부 할 일을 알려 주세요. 예: 자료 조사, 초안 작성"
+    return _say(ctx, 'needs_information', prefix + question)
+
+
+def _stage_edit(ctx, todo, field, value):
+    """Stage one field change of a TODO for approval, or ask again when the value cannot be used."""
+    todo = _todo(todo['id'])
+    label, word = _todo_label(todo), FIELD_WORDS[field]
+    ctx.last_todo_ids, ctx.selected_todo_id = [todo['id']], todo['id']
+    if not value:
+        return _ask_value(ctx, todo, field)
+    if field in ('domain', 'title', 'location'):
+        old = todo[field] or ''
+        shown = domain_label if field == 'domain' else (lambda v: v)
+        if value == old:
+            return _ask_value(ctx, todo, field, f"{word}는 이미 {shown(value)}{_ieyo(shown(value))}. ")
+        changes = _clean_todo_changes(todo, {field: value})
+        summary = f"{label} · {word} {shown(old) or '없음'} → {shown(value)}"
+        _stage_todo_edit('update_todo', todo, changes, ctx, summary=summary)
+        return _staged(ctx)
+    if field == 'note':
+        summary = f"{label} · 노트\n{value}"
+        _stage('update_todo_details', {'todo_id': todo['id'], 'changes': {'notes': value}}, ctx,
+               snapshots={'todo': dict(todo)}, summary=summary)
+        return _staged(ctx)
+    try:
+        items = checklist(todo)
+    except ValueError:
+        return _say(ctx, 'needs_information', f"{label}의 세부 할 일은 할 일 목록 화면에서 고쳐 주세요.")
+    names = split_items(value)
+    titles = [item['title'] for item in items]
+    if not names or len(set(names)) != len(names) or any(name in titles for name in names):
+        return _ask_value(ctx, todo, field, '이미 있거나 겹치는 이름이 있어요. ')
+    items.extend({'title': name, 'progress': '미진행'} for name in names)
+    summary = f"{label} · 세부 할 일 추가: {', '.join(names)} ({progress_label(items)})"
+    _stage('update_todo_details', {'todo_id': todo['id'], 'changes': checklist_changes(todo, items)}, ctx,
+           snapshots={'todo': dict(todo)}, summary=summary)
+    return _staged(ctx)
+
+
+def _edit(ctx, p, s_map, t_map, text):
+    field = p['field']
+    named = _named_todos(text, t_map)
+    if not named:
+        sessions, todos = _targets(p, s_map, t_map, text, ctx)
+        named = todos or [_todo(tid) for tid in dict.fromkeys(row['todo_id'] for row in sessions)]
+    day = _user_evidence(text)['date_value']
+    if len(named) > 1 and day:
+        on_day = {row['todo_id'] for row in s_map.values() if row['work_date'] == day}
+        named = [row for row in named if row['id'] in on_day] or named
+    if not named:
+        return None
+    value = text_value(field, _without_titles(text, named)) or (
+        p['value'] if field != 'domain' and p['value'] and _said(p['value'], text) else '')
+    if len(named) > 1:
+        rows = _sessions_of(named, s_map)
+        if not rows:
+            return None
+        p['value'] = value
+        word = FIELD_WORDS[field]
+        return _choose(ctx, 'edit', rows, p, f'어떤 일정의 {word}{"를" if _ieyo(word) == "예요" else "을"} 바꿀까요?')
+    return _stage_edit(ctx, named[0], field, value)
+
+
 def act(p, s_map, t_map, text, ctx, *, creating=False):
     """Stage the change the reading describes, or ask one specific question. None: not handled here.
 
     `creating`: the rules already read the sentence as a new registration ('내일 6시에 운동 1시간 할 거야'),
     so a reading as a change to the existing '운동' is not trusted."""
     kind = p['kind']
+    cue = field_cue(text)
+    # '내일 데이터 베이스 공부 분류도 바꾸고 싶어' names a field and no new time: it edits the TODO, whatever
+    # the model called it.
+    if (cue and kind not in ('create', 'delete', 'complete') and _CHANGE_VERB.search(text)
+            and not (_CLOCK.search(text) or _SAYS_LENGTH.search(text)) and not re.search(r'뭐야|뭐지|뭔지|알려\s*줘|보여', text)):
+        kind = p['kind'] = 'edit'
+    if kind == 'edit':
+        p['field'] = cue or p['field']
+        return _edit(ctx, p, s_map, t_map, text) if p['field'] else None
     if kind == 'other':
         return None
     sessions, todos = _targets(p, s_map, t_map, text, ctx)
@@ -487,6 +672,10 @@ def act(p, s_map, t_map, text, ctx, *, creating=False):
             sessions = _sessions_of(todos, s_map)
         evidence = _user_evidence(text)
         if kind == 'delete' and evidence['date_value'] and len(sessions) > 1:
+            sessions = [row for row in sessions if row['work_date'] == evidence['date_value']] or sessions
+        if (kind != 'delete' and evidence['date_value'] and len(sessions) > 1 and not p['time']
+                and not p.get('shift_minutes') and len(_SAYS_DATE.findall(text)) == 1):
+            # '내일 공부 일정 바꾸고 싶어' with no new time: the date says which one, not where to.
             sessions = [row for row in sessions if row['work_date'] == evidence['date_value']] or sessions
         if not sessions:
             if todos:
@@ -582,11 +771,35 @@ def continue_draft(text, ctx):
         else:
             named = [row for row in rows if _squash(row['title']) in _squash(text)]
             chosen = named[0] if len(named) == 1 else None
+        cue = field_cue(text)
+        if chosen is None and cue and draft['kind'] != 'edit':
+            # '일정 말고 분류' while choosing: the same list, for the other field.
+            ctx.messages.append({'role': 'user', 'content': text})
+            word = FIELD_WORDS[cue]
+            return _choose(ctx, 'edit', rows, {'field': cue, 'value': ''},
+                           f'어떤 일정의 {word}{"를" if _ieyo(word) == "예요" else "을"} 바꿀까요?')
         if chosen is None:
             return None
         ctx.messages.append({'role': 'user', 'content': text})
         p = draft['p']
+        if draft['kind'] == 'edit':
+            return _stage_edit(ctx, _todo(chosen['todo_id']), p['field'], p.get('value') or '')
         return {'move': _move, 'resize': _resize}.get(draft['kind'], lambda c, r, _: _delete(c, [r]))(ctx, chosen, p)
+    cue = field_cue(text)
+    if draft['kind'] == 'edit':
+        todo = _todo(draft['tid'])
+        field = cue or draft['field']
+        value = text_value(field, _without_titles(text, [todo])) if cue else answer_value(field, text)
+        if not cue and (not value or (field != 'domain' and (_SAYS_DATE.search(text) or _CLOCK.search(text)
+                                                             or re.search(r'보여|알려|삭제|지워|취소|\?', text)))):
+            return None  # a new request, not the value we asked for
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _stage_edit(ctx, todo, field, value)
+    if cue and draft.get('sid'):
+        # '일정 말고 분류': the same item, another field.
+        todo = _todo(_session(draft['sid'])['todo_id'])
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _stage_edit(ctx, todo, cue, text_value(cue, _without_titles(text, [todo])))
     row = _session(draft['sid'])
     evidence = _user_evidence(text)
     if draft['kind'] == 'resize':
