@@ -113,7 +113,7 @@ class Picker(unittest.TestCase):
         app = self.app()
         self.assertFalse({'날짜로 TODO 수정', '날짜에서 선택', '전체 할 일에서 선택'} & {b.label for b in app.button})
         app.chat_input[0].set_value('Todo수정').run()
-        self.assertEqual(app.sidebar.radio[0].value, '🎯 오늘')
+        self.assertEqual(app.sidebar.radio[0].value, '🎯 일정')
         self.assertIn('전체 할 일에서 선택', [b.label for b in app.button])
         self.click(app, '날짜에서 선택')
         self.assertEqual(app.sidebar.radio[0].value, '🗓️ 캘린더')
@@ -252,7 +252,7 @@ class Picker(unittest.TestCase):
                 app.chat_input[0].set_value(action).run()
             self.assertFalse(app.exception)
             self.assertFalse({'날짜에서 선택', '전체 할 일에서 선택'} & {b.label for b in app.button})
-            self.assertEqual(app.sidebar.radio[0].value, '🎯 오늘')
+            self.assertEqual(app.sidebar.radio[0].value, '🎯 일정')
             self.assertEqual(snapshot(), self.before)
 
 

@@ -108,6 +108,17 @@ def main():
         assert text == "‘졸업 작품 제작’ 20:00~23:00 일정과 겹쳐. 기존 일정으로 둘까?", text
         assert '승인할' not in plain('승인할 변경 제안이 없어.')
 
+        # 7b. '오늘 날짜 홈으로 이동해' moves the screen, not a schedule; '졸업 작품 제작 내일로 이동해' is a move.
+        ctx = AgentContextV26(ui_mode='streamlit')
+        result = controller.agent_turn_v26('오늘 날짜 홈으로 이동해', ctx)
+        assert result['status'] == 'navigate' and result['day'] == today.isoformat(), result
+        assert result['message'] == '화면을 오늘로 바꿨어요.' and not ctx.pending, result
+        from agent.navigation import navigation_day
+        assert navigation_day('졸업 작품 제작 내일로 이동해') is None
+        assert '(오늘 14:00)' in plain(f'1. 데이터 베이스 공부 ({today.isoformat()} 14:00)')
+        assert '목록 번호' not in plain('목록 번호나 제목을 알려줘.')
+        assert stored() == before
+
         # 8. Home card: deleting one session is a proposal first; nothing is removed before approval.
         with db:
             todo = dict(db.execute('SELECT * FROM todo WHERE id=1').fetchone())

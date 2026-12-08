@@ -64,6 +64,8 @@ def outcome(result, ctx):
     if result is None:
         return '실패', ''
     status = result.get('status')
+    if status == 'navigate':
+        return '화면이동', result.get('message') or ''
     message = result.get('summary') or result.get('message') or result.get('question') or ''
     pending = ctx.pending if status == 'awaiting_user_approval' else None
     if pending:

@@ -49,9 +49,23 @@ _RULES = [
 ]
 
 
+_LIST_DATE = re.compile(r'\((\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})\)')
+
+
+def _list_date(match):
+    """'(2026-12-08 14:00)' in a list of choices -> '(오늘 14:00)', '(12월 10일 14:00)'."""
+    from datetime import date
+    from database.connection import korea_now
+    day = date(int(match[1]), int(match[2]), int(match[3]))
+    gap = (day - korea_now().date()).days
+    label = {0: '오늘', 1: '내일', -1: '어제'}.get(gap) or f'{day.month}월 {day.day}일'
+    return f'({label} {match[4]})'
+
+
 def plain(text):
     """Remove internal ID numbers and jargon from a reply shown to the user."""
     text = str(text or '')
     for pattern, replacement in _RULES:
         text = pattern.sub(replacement, text)
-    return text
+    text = re.sub(r'목록 번호(?=나|를|로)', '번호', text)
+    return _LIST_DATE.sub(_list_date, text)

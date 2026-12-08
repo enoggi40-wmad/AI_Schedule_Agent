@@ -91,7 +91,7 @@ def _select_from_search():
 
 
 def _return_to_chat():
-    st.session_state.active_page = '🎯 오늘'
+    st.session_state.active_page = '🎯 일정'
 
 
 def _review(ctx):

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "evaluation_pilot" / "results"
 APP = ROOT / "app.py"
 # The chat now lives at the bottom of the 오늘 screen, so both names point to it.
-CHAT, CALENDAR, QUEST, TODOS = "🎯 오늘", "🗓️ 캘린더", "🎯 오늘", "📋 할 일 목록"
+CHAT, CALENDAR, QUEST, TODOS = "🎯 일정", "🗓️ 캘린더", "🎯 일정", "📋 할 일 목록"
 KST = timezone(timedelta(hours=9))
 
 

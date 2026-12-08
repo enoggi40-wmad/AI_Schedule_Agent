@@ -23,6 +23,7 @@ from agent.field_edit import FIELDS, SUPPORTED, NAMED_DEADLINE, explicit_field_l
 from agent.actions import _stage_scoped_sessions, _stage_session_fields
 from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent import understand as _understand
+from agent import navigation as _navigation
 from agent.todo_details import _REQUESTS as _DETAIL_REQUESTS, detail_turn, form_turn, _find_target
 from agent.actions import creation_detail_lines
 from services.todo_details import extract_details
@@ -1986,6 +1987,11 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
     ("... 등록해줘. 세부 할 일: 기획, 개발 / 노트: 내용") ride along with the TODO proposal."""
     text = raw.strip()
     ctx.understand_tried = False
+    screen_day = None if registration_value else _navigation.navigation_day(text)
+    if screen_day:
+        # '오늘 날짜 홈으로 이동해': the screen changes, not a schedule. Open questions and proposals stay.
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _reply(ctx, 'navigate', f'화면을 {_navigation.with_ro(_navigation.screen_title(screen_day))} 바꿨어요.', day=screen_day)
     if ctx.understand_draft and text and not registration_value:
         answered = _understand.continue_draft(text, ctx)
         if answered is not None:

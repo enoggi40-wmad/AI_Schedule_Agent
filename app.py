@@ -17,6 +17,8 @@ from agent.creation_conflict import MOVE_EXISTING, NEW_TIME
 from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
 from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
+from agent.navigation import read_day, screen_title, with_ro
+from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from agent.daily_range import is_daily
 from todo_list_schedule_ui import basic_fields, iso_value, schedule_form
@@ -87,7 +89,7 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) butt
 }
 </style>""", unsafe_allow_html=True)
 
-TODAY, CALENDAR, TODOS = '🎯 오늘', '🗓️ 캘린더', '📋 할 일 목록'
+TODAY, CALENDAR, TODOS = '🎯 일정', '🗓️ 캘린더', '📋 할 일 목록'
 CHAT_RECENT = 6  # messages shown under the day's cards; older ones fold into an expander
 EXAMPLES = ('오늘 일정 보여줘', '내일 오후 7시에 친구랑 저녁 약속 2시간', '지금 뭐부터 하면 좋을까?')
 
@@ -544,10 +546,21 @@ def home_edit(tid, sessions):
                 st.rerun()
 
 
+def go_to_offer(day):
+    """[이동] under "화면도 … 이동할까요?"."""
+    if st.session_state.pop('_offer_day', None) == day:
+        st.session_state['_goto_day'] = day
+        st.session_state.chat_log.append(('assistant', f'화면을 {with_ro(screen_title(day))} 바꿨어요.'))
+
+
 def today_view():
     """Remaining work first, finished work folded, other TODOs last."""
-    page_header('오늘', '할 일과 일정')
-    day = st.date_input('날짜', agent.korea_now().date(), key='quest_date')
+    goto = st.session_state.pop('_goto_day', None)  # a day picked in the chat ('내일 화면 보여줘', [이동])
+    if goto:
+        st.session_state['quest_date'] = date.fromisoformat(goto)
+    st.session_state.setdefault('quest_date', agent.korea_now().date())
+    page_header(screen_title(st.session_state['quest_date']), '할 일과 일정')
+    day = st.date_input('날짜', key='quest_date')
     with agent.DB_LOCK:
         # Reading the day must not replace the chat's latest query targets.
         result = agent._read_quest_log({'date': day.isoformat()}, agent.AgentContextV26())
@@ -652,9 +665,16 @@ if page == TODAY:
                     import io
                     from contextlib import redirect_stdout
                     output = io.StringIO()
-                    with agent.DB_LOCK, redirect_stdout(output):
-                        result = (detail_form_turn(st.session_state.agent_ctx, *detail_form) if detail_form else
-                                  agent_turn_v26(user_text, st.session_state.agent_ctx, registration_value=registration_value))
+                    offer = st.session_state.pop('_offer_day', None)
+                    if (offer and user_text and not registration_value and not st.session_state.agent_ctx.pending
+                            and user_text.strip().lower().rstrip('.!') in YES_WORDS | {'이동', '이동해', '이동해줘'}):
+                        # '응' to "화면도 … 이동할까요?": the screen moves, nothing else changes.
+                        result = {'status': 'navigate', 'day': offer,
+                                  'message': f'화면을 {with_ro(screen_title(offer))} 바꿨어요.'}
+                    else:
+                        with agent.DB_LOCK, redirect_stdout(output):
+                            result = (detail_form_turn(st.session_state.agent_ctx, *detail_form) if detail_form else
+                                      agent_turn_v26(user_text, st.session_state.agent_ctx, registration_value=registration_value))
                     # 도구 실행의 stdout이나 Ollama의 추론 텍스트를 채팅으로 출력하지 않는다.
                     if result is None:
                         response = '입력 내용을 다시 확인해 줘.'
@@ -672,6 +692,12 @@ if page == TODAY:
                     else:
                         response = result.get('question') or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.'
                     response = plain(response)  # no internal ID numbers or jargon on screen
+                    looked = read_day(user_text) if result and result.get('status') == 'answered' else None
+                    shown_day = st.session_state.get('quest_date') or agent.korea_now().date()
+                    if looked and looked != shown_day.isoformat():
+                        # The answer is in the chat; the screen moves only if the user wants it to.
+                        st.session_state['_offer_day'] = looked
+                        response += f'\n\n화면도 {with_ro(screen_title(looked))} 이동할까요?'
                     if '(T)' in response and not st.session_state.get('_t_hint'):
                         st.session_state['_t_hint'] = True  # explained once per visit
                         response += '\n\n_(T) = 다음 날_'
@@ -688,9 +714,15 @@ if page == TODAY:
                         st.rerun()
                     if result and result.get('status') == 'committed':
                         st.rerun()  # redraw the day's cards above with the saved change
+                    if result and result.get('status') == 'navigate':
+                        st.session_state['_goto_day'] = result['day']
+                        st.rerun()  # the day's cards above are drawn before the chat
                 except Exception as exc:
                     st.error(f'처리 중 오류: {exc}')
                     st.session_state.chat_log.append(('assistant', f'처리 중 오류: {exc}'))
+        offer_day = st.session_state.get('_offer_day')
+        if offer_day and not st.session_state.agent_ctx.pending:
+            st.button('이동', key=f'offer_go_{offer_day}', type='primary', on_click=go_to_offer, args=(offer_day,))
         pending = st.session_state.agent_ctx.pending
         widget = st.session_state.get('_proposal_widget')
         if pending:

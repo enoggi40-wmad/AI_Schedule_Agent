@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-TODAY = "🎯 오늘"
+TODAY = "🎯 일정"
 
 
 def main():
@@ -102,6 +102,36 @@ def main():
             assert any("삭제" in m.value and "변경 제안" in m.value for m in app.main.markdown)
             next(b for b in app.button if b.label == "취소" and b.key and b.key.startswith("home_no_")).click().run()
             assert len(rows("work_sessions")) == len(before[1])
+
+            # 4c. The screen date: the title follows it; the chat can move it, and asks before moving it.
+            from agent.navigation import screen_title
+            today = korea_now().date()
+            assert app.title[0].value == screen_title(day) and app.title[0].value != "오늘"
+            before = rows("todo"), rows("work_sessions")
+            app.chat_input[0].set_value("오늘 일정 보여줘").run()
+            assert not app.exception, app.exception
+            assert "화면도 오늘로 이동할까요?" in app.session_state.chat_log[-1][1], app.session_state.chat_log[-1]
+            assert app.date_input(key="quest_date").value == day, "the screen moves only when asked"
+            next(b for b in app.button if b.label == "이동").click().run()
+            assert not app.exception, app.exception
+            assert app.date_input(key="quest_date").value == today and app.title[0].value == "오늘"
+            # Already on that day: no question.
+            app.chat_input[0].set_value("오늘 일정 보여줘").run()
+            assert "이동할까요" not in app.session_state.chat_log[-1][1]
+            # '응' answers the question too.
+            app.date_input(key="quest_date").set_value(day).run()
+            app.chat_input[0].set_value("오늘 일정 보여줘").run()
+            app.chat_input[0].set_value("응").run()
+            assert not app.exception, app.exception
+            assert app.date_input(key="quest_date").value == today, app.session_state.chat_log[-2:]
+            # '… 이동해' / '… 화면 보여줘' move the screen at once; nothing is rescheduled.
+            app.chat_input[0].set_value("내일 화면 보여줘").run()
+            assert app.date_input(key="quest_date").value == today + timedelta(days=1)
+            app.chat_input[0].set_value("오늘 날짜 홈으로 이동해").run()
+            assert not app.exception, app.exception
+            assert app.date_input(key="quest_date").value == today
+            assert app.session_state.chat_log[-1][1] == "화면을 오늘로 바꿨어요.", app.session_state.chat_log[-1]
+            assert (rows("todo"), rows("work_sessions")) == before, "moving the screen changes nothing"
 
             # 5. The TODO list shows titles without the ID column.
             app.sidebar.radio[0].set_value("📋 할 일 목록").run()

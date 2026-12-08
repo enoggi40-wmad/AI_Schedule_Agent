@@ -192,7 +192,7 @@ async function test() {
     check('cancel and duplicate approval preserve saved note', snapshot() === saved);
     // Reconnect as a fresh Streamlit session, then use its real navigation.
     await page.reload();
-    const quest = page.getByText('🎯 오늘', { exact: true });
+    const quest = page.getByText('🎯 일정', { exact: true });
     if (!(await quest.isVisible()) || (await quest.boundingBox()).x < 0) {
       await page.locator('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button').first().click();
     }
