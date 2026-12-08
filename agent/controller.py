@@ -22,7 +22,10 @@ from agent.actions import stage_single_creation
 from agent.field_edit import FIELDS, SUPPORTED, NAMED_DEADLINE, explicit_field_label, field_value, parse_field_changes, split_edit_answer
 from agent.actions import _stage_scoped_sessions, _stage_session_fields
 from agent.time_values import clock_value, duration_minutes, shifted_start
-from agent.todo_details import detail_turn, _find_target
+from agent import understand as _understand
+from agent.todo_details import _REQUESTS as _DETAIL_REQUESTS, detail_turn, form_turn, _find_target
+from agent.actions import creation_detail_lines
+from services.todo_details import extract_details
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -143,10 +146,16 @@ def ollama_chat_v26(messages):
     except (ValueError, UnicodeError) as exc:
         raise AgentError('Ollama 응답을 JSON으로 읽지 못했어.') from exc
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
-        raise AgentError(f'Ollama 연결 실패: {exc}. Ollama 실행과 qwen3:4b 설치를 확인해 줘.') from exc
+        raise AgentError(f'Ollama 연결 실패: {exc}. Ollama 실행과 {MODEL} 설치를 확인해 줘.') from exc
     if not isinstance(result,dict) or not isinstance(result.get('message'),dict):
         raise AgentError('Ollama 응답 형식이 잘못됐어.')
     return result['message']
+_REAL_CLIENT = ollama_chat_v26
+
+
+def _reader_on(client):
+    """The stage-2 reader runs only against the real model (tests pass or patch their own)."""
+    return client is None and ollama_chat_v26 is _REAL_CLIENT and _understand.enabled()
 def _tool_args(call):
     if not isinstance(call, dict) or not isinstance(call.get('function'), dict):
         raise AgentError('도구 호출 형식이 올바르지 않아.')
@@ -1964,7 +1973,60 @@ def _creation_conflict_turn(text, ctx, state):
     return _reply(ctx, 'needs_information', ctx.draft_question)
 
 
+_CREATE_ACTIONS = ('create_todo', 'create_recurring_todo')
+
+
 def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
+    """One chat turn. Sub-tasks and a note written into a registration sentence
+    ("... 등록해줘. 세부 할 일: 기획, 개발 / 노트: 내용") ride along with the TODO proposal."""
+    text = raw.strip()
+    ctx.understand_tried = False
+    if ctx.understand_draft and text and not registration_value:
+        answered = _understand.continue_draft(text, ctx)
+        if answered is not None:
+            return answered
+    busy = bool(active_operation(ctx) or ctx.pending or ctx.read_draft or ctx.detail_selection)
+    if text and not registration_value and not ctx.pending and not ctx.registration_question:
+        request, items, notes = extract_details(text)
+        intent = classify_turn(request).intent if request else None
+        # "보고서 노트: 내용" on its own is a note for an existing TODO, not a registration.
+        if (items or notes) and (intent == Intent.CREATE or intent == Intent.UNKNOWN and not any(
+                p.fullmatch(text) for _, p in _DETAIL_REQUESTS)):
+            if len(set(items)) != len(items):
+                ctx.messages.append({'role': 'user', 'content': text})
+                return _reply(ctx, 'needs_information', '세부 할 일 이름이 겹쳐. 서로 다른 이름으로 다시 알려줘.')
+            ctx.creation_details = {'subtasks': items, 'notes': notes}
+            raw = request
+    result = _agent_turn(raw, ctx, client=client, registration_value=registration_value)
+    if (_reader_on(client) and not busy and not registration_value and not ctx.understand_tried
+            and result and result.get('status') in ('needs_information', 'error') and not ctx.pending
+            and not re.search(r'TODO|ID|회차|\d+\s*번|세부|노트|메모|제목|이름', text, re.I)
+            and classify_turn(text).intent in {Intent.UPDATE, Intent.DELETE, Intent.UNKNOWN, Intent.REVISE}):
+        retried = _understand.retry_after_rule_question(text, ctx) if _understand.names_something(text) else None
+        if retried is not None:
+            return retried
+    details, pending = ctx.creation_details, ctx.pending or {}
+    if details and pending.get('action') in _CREATE_ACTIONS:
+        if 'subtasks' not in pending['args']:
+            pending['args'].update(details)
+            pending['summary'] = '\n\n'.join([pending['summary'], *creation_detail_lines(details)])
+            if result and result.get('status') == 'awaiting_user_approval':
+                result['summary'] = pending['summary']
+        ctx.creation_details = None
+    elif details and not (ctx.draft or ctx.repeat_draft):
+        ctx.creation_details = None  # the request went elsewhere or was cancelled
+    return result
+
+
+def detail_form_turn(ctx, todo_id, items, notes):
+    """Rows typed into the sub-task form shown after a registration; staged for approval."""
+    try:
+        return form_turn(ctx, todo_id, items, notes, _reply)
+    except (AgentError, ValueError, sqlite3.Error) as exc:
+        return _reply(ctx, 'needs_information', str(exc))
+
+
+def _agent_turn(raw, ctx, *, client=None, registration_value=False):
     """Resolve the turn against the active work before any slot is filled."""
     text = raw.strip()
     if not text and not registration_value:
@@ -2482,6 +2544,15 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
         return _reply(ctx, 'needs_information',
                       '요청을 처리하지 못했어. ' + guidance.get(intent, '할 작업과 대상을 다시 알려줘.'))
 
+    if (_reader_on(None if client is _REAL_CLIENT else client) and previous_pending is None
+            and not (ctx.draft or ctx.repeat_draft or ctx.calendar_draft) and intent != Intent.READ):
+        ctx.understand_tried = True
+        try:
+            understood = _understand.understand_turn(user_text, ctx, creating=intent == Intent.CREATE)
+        except (AgentError, ValueError, TypeError, sqlite3.Error) as exc:
+            understood = _reply(ctx, 'needs_information', str(exc))
+        if understood is not None:
+            return understood
     for _ in range(MAX_TOOL_ROUNDS):
         messages=[{'role':'system','content':_system_prompt(ctx)}]+ctx.messages
         try:

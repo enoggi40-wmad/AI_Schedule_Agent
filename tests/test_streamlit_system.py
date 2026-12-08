@@ -21,7 +21,8 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "evaluation_pilot" / "results"
 APP = ROOT / "app.py"
-CHAT, CALENDAR, QUEST, TODOS = "💬 AI 채팅", "🗓️ 캘린더", "🎯 Quest Log", "📋 TODO 목록"
+# The chat now lives at the bottom of the 오늘 screen, so both names point to it.
+CHAT, CALENDAR, QUEST, TODOS = "🎯 오늘", "🗓️ 캘린더", "🎯 오늘", "📋 할 일 목록"
 KST = timezone(timedelta(hours=9))
 
 
@@ -191,12 +192,13 @@ async def verify_clients(port, database, report):
               "16:00~20:00" in calendar and "240분" in calendar and midnight_end in calendar, "MEDIUM")
         await a.run(page=QUEST)
         quest = "\n".join(a.markdown)
-        check("Quest Log uses stored minutes and categories", "CORE" in quest and "SUB" in quest and "졸업작품제작" in quest and "240분" in quest, "MEDIUM")
+        check("Quest Log uses stored minutes and categories", "중요" in quest and "보통" in quest and "졸업작품제작" in quest and "240분" in quest, "MEDIUM")
         check("Quest Log renders exact intervals including midnight", "16:00~20:00" in quest and midnight_end in quest, "MEDIUM")
         await a.run(page=TODOS)
-        check("TODO page contains exact seeded IDs and titles",
-              {item["ID"]: item["제목"] for item in a.table_rows} ==
-              {item["id"]: item["title"] for item in initial["todo"]}, "MEDIUM")
+        check("TODO page lists the seeded titles without internal IDs",
+              sorted(item["제목"] for item in a.table_rows) ==
+              sorted(item["title"] for item in initial["todo"]) and
+              all("ID" not in item for item in a.table_rows), "MEDIUM")
         await a.run(page=CHAT)
         check("chat transcript survives page switches", any("오늘 일정 보여줘" in text for text in a.markdown), "MEDIUM")
         check("read-only navigation does not modify SQLite", snapshot(database) == initial, "CRITICAL")
@@ -204,10 +206,10 @@ async def verify_clients(port, database, report):
         await a.run(text="오늘 일정 삭제할거야")
         await a.run(page=QUEST)
         await a.run(day=next_day.strftime("%Y/%m/%d"))
-        check("Quest Log reports no sessions for another day", all("졸업작품제작" not in text for text in a.markdown), "MEDIUM")
+        check("Quest Log reports no sessions for another day", all("졸업작품제작" not in text for text in a.markdown if "quest-card" in text), "MEDIUM")  # chat log shares this page
         await a.run(page=CHAT)
         proposed = await a.run(text="2번")
-        check("deletion draft and ordinal survive rerun", "회차 54" in a.markdown[-1] and proposed == initial)
+        check("deletion draft and ordinal survive rerun", "16:00 졸업작품제작" in a.markdown[-1] and "54" not in a.markdown[-1] and proposed == initial)  # session 54, shown without its ID
         foreign = await b.run(text="응")
         check("session B cannot approve session A's proposal", "승인할 변경 제안이 없어" in b.markdown[-1] and foreign == initial, "CRITICAL")
         await b.run(text="오늘 일정 삭제할거야")

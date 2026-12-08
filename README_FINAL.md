@@ -18,7 +18,7 @@
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-ollama pull qwen3:4b
+ollama pull qwen3:4b-instruct
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 

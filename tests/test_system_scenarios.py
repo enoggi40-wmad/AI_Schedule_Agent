@@ -240,7 +240,7 @@ def run_case(case, mode, source, folder):
             app = AppTest.from_file(str(source / "app.py")).run()
             expect("matching app API and context", api.agent_turn_v26 is controller.agent_turn_v26 and
                    isinstance(app.session_state.agent_ctx, controller.AgentContextV26))
-            for page in ("🗓️ 캘린더", "🎯 Quest Log"):
+            for page in ("🗓️ 캘린더", "🎯 오늘"):
                 app.sidebar.radio[0].set_value(page).run()
                 shown = "\n".join(widget.value for widget in app.markdown)
                 log.setdefault("ui", {})[page] = shown

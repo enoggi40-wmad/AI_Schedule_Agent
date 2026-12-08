@@ -5,7 +5,7 @@ from agent.actions import _stage
 from agent.readers import NO_WORDS, YES_WORDS
 from agent.turn_state import Intent, classify_turn, clear_work
 from database.connection import db
-from services.todo_details import checklist, checklist_changes, progress_label
+from services.todo_details import checklist, checklist_changes, progress_label, split_items
 
 
 _CHECKLIST = r'(?:세부\s*(?:할\s*일|항목|작업)|체크리스트)'
@@ -24,11 +24,22 @@ _REQUESTS = (
     ('check_add', re.compile(rf'(?P<target>.+?)에\s+(?P<value>.+?)(?:을|를)?\s+추가{_ENDING}')),
 )
 _SEPARATOR = re.compile(r'\s*[,，]\s*|\s+(?:및|그리고)\s+|(?:이랑|랑|하고)\s+')
-_TODO_ID = re.compile(r'TODO\s*ID\s*[:：#]?\s*(\d+)', re.I)
+# "TODO ID:5", "TODO 5번" and "TODO 5" all name TODO 5 (the agent's replies say "TODO 5번").
+_TODO_ID = re.compile(r'TODO\s*(?:ID\s*[:：#]?\s*)?(\d+)(?:\s*번)?', re.I)
+# "TODO 5번 세부할일 추가", "보고서에 세부 할 일 추가할래": the items are still to come.
+_ASK_ITEMS = re.compile(rf'(?P<target>.+?)(?:에|의)?\s*{_CHECKLIST}(?:을|를|도)?\s*(?:추가|넣)'
+                        r'(?:할래|할게|하고\s*싶어|하자|할\s*거야|해\s*(?:줘|주세요)|해)?[.!?]?')
+_ASK_ITEMS_TEXT = ('추가할 세부 할 일을 알려줘. 한 줄에 하나씩 적거나 쉼표로 구분해 줘. 예: 기획, 개발, 테스트\n\n'
+                   '노트는 "노트: 내용"처럼 적어줘.')
+# A finished sentence ("고마워", "몇 시야?") is a new message, not a sub-task name.
+_SENTENCE_END = re.compile(r'(?:[?？]|(?:줘|요|다|까|야|어|아|워|지|해|네|래|게)[.!~]*)$')
+# Dates and clock times mean a schedule request; "3장 작성" or "2시간 공부" are still sub-tasks.
+_SCHEDULE_WORDS = re.compile(r'일정|회차|세션|TODO|등록|내일|오늘|모레|제목|오전|오후|\d{1,2}\s*시(?!간)|'
+                             r'\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}:\d{2}', re.I)
 # Answers to the question asked right after a TODO is registered.
 _OFFER_NOTE = re.compile(rf'{_NOTE}\s*[:：]\s*(?P<value>.+)', re.S)
 _OFFER_ITEMS = re.compile(rf'(?P<explicit>{_CHECKLIST}\s*[:：]\s*)?(?P<value>.+?)'
-                          rf'(?P<verb>(?:을|를)?\s*(?:추가|넣어)(?:\s*해)?\s*(?:줘|주세요)?)?[.!]?')
+                          rf'(?P<verb>(?:을|를)?\s*(?:추가|넣어)(?:\s*해)?\s*(?:줘|주세요)?)?[.!]?', re.S)
 _OFFER_DECLINE = {'괜찮아', '괜찮아요', '없어', '없어요', '필요 없어', '필요없어', '됐어', '안 할래', '나중에', '아니야'}
 
 
@@ -65,7 +76,7 @@ def _apply_request(ctx, row, request, reply):
             lines = [f"{item['title']} · {item['progress']}" for item in items]
             return reply(ctx, 'answered', '\n'.join([target, progress_label(items), *lines]))
         titles = [item['title'] for item in items]
-        names = [_unquote(name) for name in _SEPARATOR.split(value)]
+        names = [_unquote(name) for name in split_items(value)] or ['']
         if mode == 'check_state' and _unquote(value) in titles:
             names = [_unquote(value)]
         if not all(names) or len(set(names)) != len(names):
@@ -109,8 +120,7 @@ def _offer_turn(raw, todo_id, ctx, reply):
     if norm in YES_WORDS:
         _begin(ctx, raw)
         ctx.detail_offer = ctx.detail_todo_id = row['id']
-        return reply(ctx, 'needs_information', '추가할 세부 할 일을 쉼표로 구분해서 알려줘. 예: 기획, 개발, 테스트\n\n'
-                                               '노트는 "노트: 내용"처럼 적어줘.')
+        return reply(ctx, 'needs_information', _ASK_ITEMS_TEXT)
     if any(pattern.fullmatch(raw) for _, pattern in _REQUESTS):
         return None  # "그 TODO에 … 추가해줘" keeps the general request flow.
     note = _OFFER_NOTE.fullmatch(raw)
@@ -119,10 +129,13 @@ def _offer_turn(raw, todo_id, ctx, reply):
     else:
         items = _OFFER_ITEMS.fullmatch(raw.strip())
         value = items['value'].strip() if items else ''
-        listed = items and (items['explicit'] or _SEPARATOR.search(value) or items['verb'])
+        names = split_items(value)
+        # One plain name ("기획") counts too, but a finished sentence ("고마워") does not.
+        listed = items and (items['explicit'] or items['verb'] or len(names) > 1
+                            or (len(names) == 1 and not _SENTENCE_END.search(value)))
         # A date, time or schedule word means a new request, not a sub-task list.
-        if (not listed or classify_turn(raw).intent not in {Intent.UNKNOWN, Intent.CREATE}
-                or re.search(r'\d|일정|회차|세션|TODO|등록|내일|오늘|모레|제목', value, re.I)):
+        if (not listed or _SCHEDULE_WORDS.search(value)
+                or classify_turn(' '.join(names) or raw).intent not in {Intent.UNKNOWN, Intent.CREATE}):
             return None
         request = {'mode': 'check_add', 'value': value, 'state': None}
     _begin(ctx, raw)
@@ -151,6 +164,19 @@ def detail_turn(raw, ctx, reply):
             if not rows or dict(rows[0]) != draft['candidates'][tid]:
                 return reply(ctx, 'needs_information', '선택 전에 TODO가 바뀌었어. 다시 조회해 줘.')
             return _apply_request(ctx, rows[0], draft['request'], reply)
+    ask = _ASK_ITEMS.fullmatch(raw)
+    if ask:
+        target = ask['target'].strip()
+        referential = target in {'그 TODO', '그 항목', '그 할 일', '이 TODO'}
+        rows = _find_target(f'TODO ID:{previous}' if previous else '') if referential else _find_target(target)
+        if len(rows) == 1:
+            _begin(ctx, raw)
+            ctx.detail_offer = ctx.detail_todo_id = rows[0]['id']
+            return reply(ctx, 'needs_information', f"{rows[0]['title']}에 " + _ASK_ITEMS_TEXT)
+        if rows or _TODO_ID.fullmatch(target):
+            _begin(ctx, raw)
+            return reply(ctx, 'needs_information', '어느 TODO인지 하나로 정할 수 없어. TODO 목록에서 펼쳐서 추가해 줘.'
+                         if rows else '그 번호의 TODO를 찾지 못했어. TODO 목록에서 확인해 줘.')
     for mode, pattern in _REQUESTS:
         match = pattern.fullmatch(raw)
         if not match:
@@ -181,3 +207,35 @@ def detail_turn(raw, ctx, reply):
             return reply(ctx, 'needs_information', '같은 제목이 있어. 목록 번호나 TODO ID를 골라줘.\n' + choices)
         return _apply_request(ctx, rows[0], request, reply)
     return None
+
+
+def form_turn(ctx, todo_id, items, notes, reply):
+    """Sub-task rows and a note typed into the form shown after a registration."""
+    ctx.detail_offer = None
+    names = [name.strip() for name in items if name and name.strip()]
+    notes = (notes or '').strip()
+    label = ' / '.join(part for part in (', '.join(names), notes and '노트: ' + notes) if part)
+    _begin(ctx, label or '세부 할 일 입력')
+    rows = _find_target(f'TODO ID:{todo_id}')
+    if not rows:
+        return reply(ctx, 'needs_information', '그 TODO를 찾지 못했어. TODO 목록에서 확인해 줘.')
+    row = rows[0]
+    if not names and not notes:
+        ctx.detail_offer = ctx.detail_todo_id = row['id']
+        return reply(ctx, 'needs_information', '추가할 세부 할 일이나 노트를 적어줘.')
+    current = checklist(row)
+    titles = [item['title'] for item in current]
+    if len(set(names)) != len(names) or any(name in titles for name in names):
+        ctx.detail_offer = ctx.detail_todo_id = row['id']
+        return reply(ctx, 'needs_information', '이미 있거나 겹치는 세부 할 일이 있어. 서로 다른 새 이름으로 적어줘.')
+    current.extend({'title': name, 'progress': '미진행'} for name in names)
+    changes = checklist_changes(row, current) if names else {}
+    if notes:
+        changes['notes'] = notes
+    lines = [row['title']]
+    if names:
+        lines.append(f"세부 할 일 추가 · {', '.join(names)} ({progress_label(current)})")
+    if notes:
+        lines.append('노트 · ' + notes)
+    return _stage('update_todo_details', {'todo_id': row['id'], 'changes': changes}, ctx,
+                  snapshots={'todo': dict(row)}, summary='\n\n'.join(lines))

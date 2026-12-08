@@ -109,13 +109,13 @@ async function test() {
     await send('TODO 수정');
     await allTodos.waitFor();
     check('edit request offers both choices in chat without a write', await byDay.isVisible()
-      && await page.getByRole('heading', { name: 'AI Agent', exact: true }).isVisible() && snapshot() === before);
+      && await page.getByRole('heading', { name: '오늘', exact: true }).isVisible() && snapshot() === before);
     await page.screenshot({ path: path.join(out, 'edit-choice-390.png') });
     await byDay.tap();
     await page.getByRole('heading', { name: '캘린더', exact: true }).waitFor();
     const dayButton = n => page.getByRole('button', { name: String(n), exact: true });
-    const pick = page.getByRole('button', { name: /프로젝트 제출 .*TODO ID 17$/ });
-    const longPick = page.getByRole('button', { name: /TODO ID 51$/ });
+    const pick = page.getByRole('button', { name: /^프로젝트 제출 · / });
+    const longPick = page.getByRole('button', { name: longTitle });
     // Streamlit streams the date buttons separately. Measure after the list below them has mounted.
     await longPick.waitFor();
     const firstWeekday = new Date(day.slice(0, 7) + '-01T12:00:00Z').getUTCDay();
@@ -146,14 +146,14 @@ async function test() {
     await cancel.tap();
     await cancel.waitFor({ state: 'hidden' });
     check('cancelling the touch-selected edit preserves the fixture', snapshot() === before);
-    await page.getByRole('button', { name: '채팅으로 돌아가기' }).tap();
+    await page.getByRole('button', { name: '오늘 화면으로 돌아가기' }).tap();
     await send('투두 수정해줘');
     await allTodos.tap();
     await page.getByRole('heading', { name: '전체 TODO 목록', exact: true }).waitFor();
     await page.getByRole('combobox', { name: 'TODO 검색 및 선택' }).waitFor();
     check('all-TODO choice opens searchable list without a date or a write',
       await dayButton(todayNumber).count() === 0 && snapshot() === before);
-    await page.getByRole('button', { name: '채팅으로 돌아가기' }).tap();
+    await page.getByRole('button', { name: '오늘 화면으로 돌아가기' }).tap();
     await send('프로젝트 제출에 기획, 개발, 테스트, 보고서 작성 추가해줘');
     await approve.waitFor();
     check('add proposal visible before any DB change', snapshot() === before);
@@ -192,7 +192,7 @@ async function test() {
     check('cancel and duplicate approval preserve saved note', snapshot() === saved);
     // Reconnect as a fresh Streamlit session, then use its real navigation.
     await page.reload();
-    const quest = page.getByText('🎯 Quest Log', { exact: true });
+    const quest = page.getByText('🎯 오늘', { exact: true });
     if (!(await quest.isVisible()) || (await quest.boundingBox()).x < 0) {
       await page.locator('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button').first().click();
     }
@@ -236,7 +236,7 @@ async function test() {
     await page.screenshot({ path: path.join(out, 'quest-note-390.png') });
     check('Quest navigation was read only', snapshot() === saved);
     await page.reload();
-    await page.getByRole('heading', { name: 'AI Agent', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '오늘', exact: true }).waitFor();
     const followingDay = new Date(Date.parse(futureDay + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
     session.run(96, 17, futureDay, '20:00', 60);
     session.run(97, 17, followingDay, '20:00', 60);
@@ -246,7 +246,7 @@ async function test() {
     await send('오후 8시');
     await page.getByText(/얼마나 할 예정이야/).last().waitFor();
     await send('2시간');
-    const moveOnly = page.getByRole('button', { name: '‘프로젝트 제출’ ' + futureDay + ' 회차만 옮기기', exact: true });
+    const moveOnly = page.getByRole('button', { name: '‘프로젝트 제출’ ' + futureDay + ' 일정만 옮기기', exact: true });
     const changeDinner = page.getByRole('button', { name: '‘동아리 회식’ 시간 바꾸기', exact: true });
     await moveOnly.waitFor();
     check('collision offers new time, occurrence move and cancel on touch screen',
@@ -275,7 +275,7 @@ async function test() {
       && newTodo.title === '동아리 회식' && newSession.todo_id === newTodo.id
       && newSession.work_date === futureDay && newSession.start_time === '20:00' && newSession.minutes === 120);
     await page.reload();
-    await page.getByRole('heading', { name: 'AI Agent', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '오늘', exact: true }).waitFor();
     const listTab = page.getByText('📋 TODO 목록', { exact: true });
     if (!(await listTab.isVisible()) || (await listTab.boundingBox()).x < 0) {
       await page.locator('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button').first().tap();
@@ -283,7 +283,7 @@ async function test() {
     await listTab.tap();
     await page.getByRole('heading', { name: 'TODO 목록', exact: true }).waitFor();
     if (await close.isVisible()) await close.tap();
-    const summary = page.locator('summary').filter({ hasText: '프로젝트 제출 · TODO ID:17' });
+    const summary = page.locator('summary').filter({ hasText: /^프로젝트 제출 · / });
     await summary.tap();
     const listItem = page.locator('details').filter({ has: summary });
     await listItem.getByText('수행 일정', { exact: true }).tap();
@@ -326,18 +326,18 @@ async function test() {
     session.run(172, 170, followingDay, '09:00', 60);
     const beforeQuestLookup = snapshot();
     await page.reload();
-    await page.getByRole('heading', { name: 'AI Agent', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '오늘', exact: true }).waitFor();
     if (!(await quest.isVisible()) || (await quest.boundingBox()).x < 0) {
       await page.locator('[data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button').first().tap();
     }
     await quest.tap();
-    const otherTodo = page.getByRole('combobox', { name: '다른 TODO 확인' });
+    const otherTodo = page.getByRole('combobox', { name: '다른 할 일 보기' });
     await otherTodo.waitFor();
     if (await close.isVisible()) await close.tap();
     await otherTodo.tap();
     const period = futureDay + ' ~ ' + followingDay;
-    const oneDayOption = page.getByRole('option', { name: futureDay + ' · 동아리 회식 · TODO ID:' + newTodo.id, exact: true });
-    const rangeOption = page.getByRole('option', { name: period + ' · 전시 준비 · TODO ID:170', exact: true });
+    const oneDayOption = page.getByRole('option', { name: futureDay + ' · 동아리 회식', exact: true });
+    const rangeOption = page.getByRole('option', { name: period + ' · 전시 준비', exact: true });
     await rangeOption.waitFor();
     check('other TODO dropdown shows one date or the full period before selection', await oneDayOption.isVisible());
     await rangeOption.tap();

@@ -61,11 +61,13 @@ def main():
                 "delete_date": ctx.delete_scope_date, "last_list": ctx.last_displayed_list,
                 "pending": pending}
 
+    real_turn = controller.agent_turn_v26
+
     def turn(text):
         event = {"input": text, "intent": classify_turn(text).intent.value,
                  "before": state(), "calls": []}
 
-        def record(raw, context):
+        def record(raw, context, **kwargs):
             assert context is ctx
 
             def profile(frame, kind, _):
@@ -78,14 +80,15 @@ def main():
                     event["calls"].append(name)
             sys.setprofile(profile)
             try:
-                result = controller.agent_turn_v26(raw, context, client=client)
+                result = real_turn(raw, context, client=client, **kwargs)
             finally:
                 sys.setprofile(None)
             event["status"] = result["status"]
             return result
 
         before = rows()
-        with patch.object(api, "agent_turn_v26", side_effect=record):
+        # app.py imports agent_turn_v26 from agent.controller on every rerun.
+        with patch.object(controller, "agent_turn_v26", side_effect=record):
             app.chat_input[0].set_value(text).run()
         assert not app.exception and not app.error and app.session_state.agent_ctx is ctx
         event.update(after=state(), response=app.session_state.chat_log[-1][1],

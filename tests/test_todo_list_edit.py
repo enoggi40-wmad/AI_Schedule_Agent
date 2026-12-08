@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-TODOS = "📋 TODO 목록"
+TODOS = "📋 할 일 목록"
 
 
 def main():
@@ -104,14 +104,18 @@ def main():
 
         # A TODO without sub-tasks can get its first ones, and later ones are appended.
         assert checklist(rows()[4]) == []
-        app.text_input(key="todo_4_add").set_value("기획, 개발,")
+        # Numbered rows (option B): fill row 1, press 추가, fill row 2, save.
+        app.text_input(key="todo_4_new_item_1").set_value("기획")
+        app.button(key="todo_4_more").click().run()
+        assert checklist(rows()[4]) == [], "추가 only opens the next row"
+        app.text_input(key="todo_4_new_item_2").set_value("개발")
         app.button(key="FormSubmitter:todo_4_form-저장").click().run()
         assert not app.exception, app.exception
         assert [(i["title"], i["progress"]) for i in checklist(rows()[4])] == [("기획", "미진행"), ("개발", "미진행")]
-        app.text_input(key="todo_4_add").set_value("기획")
+        app.text_input(key="todo_4_new_item_1").set_value("기획")
         app.button(key="FormSubmitter:todo_4_form-저장").click().run()
         assert any("겹쳐" in e.value for e in app.error) and len(checklist(rows()[4])) == 2
-        app.text_input(key="todo_4_add").set_value("검토")
+        app.text_input(key="todo_4_new_item_1").set_value("검토")
         app.button(key="FormSubmitter:todo_4_form-저장").click().run()
         assert not app.exception and [i["title"] for i in checklist(rows()[4])] == ["기획", "개발", "검토"]
 

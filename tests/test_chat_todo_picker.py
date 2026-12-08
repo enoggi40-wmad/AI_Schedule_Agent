@@ -111,10 +111,10 @@ class Picker(unittest.TestCase):
 
     def test_streamlit_tap_date_item_field_approve(self):
         app = self.app()
-        self.assertFalse({'날짜로 TODO 수정', '날짜에서 선택', '전체 TODO에서 선택'} & {b.label for b in app.button})
+        self.assertFalse({'날짜로 TODO 수정', '날짜에서 선택', '전체 할 일에서 선택'} & {b.label for b in app.button})
         app.chat_input[0].set_value('Todo수정').run()
-        self.assertEqual(app.sidebar.radio[0].value, '💬 AI 채팅')
-        self.assertIn('전체 TODO에서 선택', [b.label for b in app.button])
+        self.assertEqual(app.sidebar.radio[0].value, '🎯 오늘')
+        self.assertIn('전체 할 일에서 선택', [b.label for b in app.button])
         self.click(app, '날짜에서 선택')
         self.assertEqual(app.sidebar.radio[0].value, '🗓️ 캘린더')
         self.assertEqual(app.radio(key='cal_scope').value, '날짜별')
@@ -139,12 +139,12 @@ class Picker(unittest.TestCase):
         self.click(app, '날짜에서 선택')
         self.assertEqual(len(app.selectbox[0].options), 6)
         app.selectbox[0].select(77).run()
-        self.click(app, 'TODO 정보 수정')
+        self.click(app, '할 일 정보 수정')
         app.text_input(key='todo_77_title').set_value('새 자료 조사')
         self.click(app, '변경 제안 보기')
         self.click(app, '취소')
         self.assertEqual(snapshot(), before)
-        self.click(app, 'TODO 정보 수정')
+        self.click(app, '할 일 정보 수정')
         app.text_input(key='todo_77_title').set_value('새 자료 조사')
         self.click(app, '변경 제안 보기')
         self.click(app, '승인')
@@ -203,7 +203,7 @@ class Picker(unittest.TestCase):
     def test_calendar_undated_and_stale_approval(self):
         app = self.app()
         app.chat_input[0].set_value('투두 편집해줘').run()
-        self.click(app, '전체 TODO에서 선택')
+        self.click(app, '전체 할 일에서 선택')
         self.assertEqual(app.radio(key='cal_scope').value, '전체 TODO 목록')
         self.assertEqual(snapshot(), self.before)
         app.selectbox(key='cal_pick').select(33).run()
@@ -223,10 +223,10 @@ class Picker(unittest.TestCase):
         before = snapshot()
         app = self.app()
         app.chat_input[0].set_value('TODO 목록 보여줘').run()
-        self.assertFalse({'날짜로 TODO 수정', '날짜에서 선택', '전체 TODO에서 선택', '졸업 작품 제작 · TODO ID 6'}
+        self.assertFalse({'날짜로 TODO 수정', '날짜에서 선택', '전체 할 일에서 선택', '1. 졸업 작품 제작'}
                          & {b.label for b in app.button})
         app.chat_input[0].set_value('1번 TODO 수정').run()
-        self.assertEqual(app.selectbox[0].label, '수정할 항목')
+        self.assertIn('수정할 항목', [s.label for s in app.selectbox])  # 오늘 screen has its own selectbox
         self.assertEqual(snapshot(), before)
 
     def test_calendar_tab_without_legacy_api_export(self):
@@ -245,14 +245,14 @@ class Picker(unittest.TestCase):
         app = self.app()
         for action in ('취소', 'TODO 목록 보여줘', '새 채팅'):
             app.chat_input[0].set_value('할 일 수정해줘').run()
-            self.assertIn('전체 TODO에서 선택', [b.label for b in app.button])
+            self.assertIn('전체 할 일에서 선택', [b.label for b in app.button])
             if action == '새 채팅':
                 self.click(app, action)
             else:
                 app.chat_input[0].set_value(action).run()
             self.assertFalse(app.exception)
-            self.assertFalse({'날짜에서 선택', '전체 TODO에서 선택'} & {b.label for b in app.button})
-            self.assertEqual(app.sidebar.radio[0].value, '💬 AI 채팅')
+            self.assertFalse({'날짜에서 선택', '전체 할 일에서 선택'} & {b.label for b in app.button})
+            self.assertEqual(app.sidebar.radio[0].value, '🎯 오늘')
             self.assertEqual(snapshot(), self.before)
 
 

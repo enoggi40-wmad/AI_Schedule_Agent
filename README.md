@@ -40,7 +40,7 @@ ollama list
 streamlit run app.py
 ```
 
-기본 모델은 `qwen3:4b`입니다. 다른 모델을 쓰려면 PowerShell에서 ` $env:OLLAMA_MODEL="모델명" `을 지정하세요.
+기본 모델은 `qwen3:4b-instruct`입니다. 다른 모델을 쓰려면 PowerShell에서 ` $env:OLLAMA_MODEL="모델명" `을 지정하세요.
 기본 DB 경로는 `data/todo.db`이고, `TODO_AGENT_DB_PATH` 환경 변수로 변경할 수 있습니다.
 
 콘솔 버전은 `python cli.py`로 실행합니다.

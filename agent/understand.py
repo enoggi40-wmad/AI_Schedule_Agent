@@ -1,0 +1,643 @@
+"""Stage 2: the model reads the sentence once, the code does the rest.
+
+The model gets today's and the coming two weeks' schedule as a short numbered list and fills in
+ONE structured answer: what kind of change, which items, and the new date, time or length. It never
+touches the database. The code checks every value against the sentence (a value the user did not
+say is dropped), finds the item, checks overlaps and free time, and stages the usual proposal that
+the user approves. Anything this layer does not understand goes back to the older tool-calling path.
+"""
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta
+
+from database.connection import MODEL, OLLAMA_URL, db, korea_now
+from services.legacy import session_collision, session_valid
+from agent.readers import AgentError, _session, _session_query, _todo
+from agent.actions import (_clean_todo_changes, _need_info, _registration_domain, _stage_reschedule_plan,
+                           _stage_scoped_sessions, _stage_session_fields, _stage_simple_todo, _stage_todo_edit,
+                           _user_evidence, stage_single_creation)
+from agent.turn_state import clear_work
+
+KINDS = ('create', 'move', 'resize', 'delete', 'complete', 'deadline', 'other')
+WEEKDAYS = '월화수목금토일'
+SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'kind': {'type': 'string', 'enum': list(KINDS)},
+        'targets': {'type': 'array', 'items': {'type': 'string'}},
+        'title': {'type': 'string'},
+        'date': {'type': 'string'},
+        'time': {'type': 'string'},
+        'minutes': {'type': 'integer'},
+        'add_minutes': {'type': 'integer'},
+        'shift_minutes': {'type': 'integer'},
+        'deadline': {'type': 'string'},
+        'shift_days': {'type': 'integer'},
+    },
+    'required': ['kind', 'targets'],
+}
+ACTION_KINDS = {'move', 'resize', 'delete', 'complete', 'deadline'}
+_REPEAT = re.compile(r'매일|매주|날마다|마다|반복')
+_CLOCK = re.compile(r'(?:(?:오전|오후|아침|저녁|밤|낮|새벽)\s*)?\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분|\s*반)?|\d{1,2}:\d{2}|정오|자정')
+_SAYS_TIME = re.compile(_CLOCK.pattern + r'|같은\s*시간|그\s*시간')
+_SAYS_DATE = re.compile(r'오늘|내일|모레|글피|어제|이번\s*주|다음\s*주|담주|[월화수목금토일]요일|\d{1,2}\s*월|\d{1,2}\s*일|\d{4}-\d')
+_SAYS_LENGTH = re.compile(r'\d+\s*(?:시간|분)|시간\s*반|(?:한|두|세|네|다섯)\s*시간|반\s*시간|30분|\d+\s*h', re.I)
+_SAYS_DAYS = re.compile(r'\d+\s*일|하루|이틀|사흘|나흘|일주일|\d+\s*주|한\s*주|[월화수목금토일]요일|내일|모레')
+_MOVE_CUE = re.compile(r'옮|미뤄|미루|당겨|당기|바꿔|바꾸|변경|대신|말고|늦춰|늦추|일찍|늦게|로\s*하|으로\s*해|조정')
+_TITLE_END = re.compile(r'\s*(?:을|를)?\s*(?:만들어야|해야|하려고|할\s*거야|할게|할래|있어|있음|있다|예정|잡혔어|'
+                        r'추가해\s*줘|추가하고|추가|등록해\s*줘|등록하고|등록|잡아\s*줘|해야\s*해|하고\s*싶어)(?:\s.*)?$')
+_GENERIC_TITLE = re.compile(r'(?:새\s*)?(?:일정|할\s*일|스케줄|약속|계획|뭐)?\s*(?:하나|한\s*개|좀|몇\s*개)?')
+_ALL = re.compile(r'전부|전체|모두|모든|다\s*(?:지워|삭제|취소|미뤄|옮겨|당겨)')
+
+
+def enabled():
+    return os.environ.get('TODO_AGENT_UNDERSTAND', '1') != '0'
+
+
+# ---------------------------------------------------------------- what the model sees
+
+def when_label(day, clock=None):
+    """'오늘 14:00', '내일', '12월 15일(화) 11:00' — the words a person uses, no IDs."""
+    value = date.fromisoformat(day) if isinstance(day, str) else day
+    gap = (value - korea_now().date()).days
+    name = {-1: '어제', 0: '오늘', 1: '내일', 2: '모레'}.get(gap) or f'{value.month}월 {value.day}일({WEEKDAYS[value.weekday()]})'
+    return f'{name} {clock}' if clock else name
+
+
+def _end(row):
+    end = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") + timedelta(minutes=row['minutes'])
+    return end.strftime('%H:%M')
+
+
+def build_view(ctx):
+    """Numbered sessions (s1..) and TODOs (t1..) the model may point at."""
+    today = korea_now().date()
+    sessions = list(_session_query((today - timedelta(days=1)).isoformat(),
+                                   (today + timedelta(days=14)).isoformat()))[:40]
+    todos = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' "
+                       "ORDER BY id DESC LIMIT 30").fetchall()
+    s_map = {f's{i}': row for i, row in enumerate(sessions, 1)}
+    t_map = {f't{i}': row for i, row in enumerate(todos, 1)}
+    lines = ['[일정]'] + [
+        f"{ref} · {row['work_date']}({WEEKDAYS[date.fromisoformat(row['work_date']).weekday()]}) "
+        f"{row['start_time']}–{_end(row)} {row['title']} ({row['minutes']}분)" for ref, row in s_map.items()]
+    lines += ['[할 일]'] + [
+        f"{ref} · {row['title']}" + (f" · 마감 {row['deadline']}" if row['deadline'] else '')
+        + f" · {row['progress'] or '미진행'}" for ref, row in t_map.items()]
+    return '\n'.join(lines), s_map, t_map
+
+
+def _calendar_lines():
+    today = korea_now().date()
+    monday = today - timedelta(days=today.weekday())
+    weeks = []
+    for label, start in (('이번 주', monday), ('다음 주', monday + timedelta(days=7))):
+        days = ', '.join(f"{WEEKDAYS[i]} {(start + timedelta(days=i)).isoformat()}" for i in range(7))
+        weeks.append(f'{label}: {days}')
+    return '\n'.join(weeks)
+
+
+def _prompt(text, ctx, view):
+    now = korea_now()
+    recent = [m for m in ctx.messages if m.get('role') in ('user', 'assistant') and m.get('content')][-4:]
+    history = '\n'.join(f"{'사용자' if m['role'] == 'user' else '앱'}: {str(m['content'])[:160]}" for m in recent)
+    system = f"""일정 앱의 문장 해석기다. 사용자 문장을 읽고 JSON 하나만 답한다. 대화하지 않는다.
+지금: {now:%Y-%m-%d %H:%M} ({WEEKDAYS[now.weekday()]}요일), 오늘 {now:%Y-%m-%d}, 내일 {(now + timedelta(days=1)):%Y-%m-%d}, 모레 {(now + timedelta(days=2)):%Y-%m-%d}
+{_calendar_lines()}
+
+kind:
+- create: 새 일정·할 일 등록 ("~할 거야", "~있어", "~해야 해", "추가해줘")
+- move: 기존 일정의 날짜나 시작 시각 변경 ("옮겨", "미뤄", "바꾸재", "대신 ~에 할게", "말고 ~에")
+- resize: 기존 일정의 길이 변경 ("2시간 반만 할래", "150분으로 줄여", "30분 더", "1시간 하자")
+- delete: 일정 삭제·취소 ("지워", "취소해", "빼줘")
+- complete: 할 일을 끝냄 ("끝냈어", "다 했어", "완료")
+- deadline: 할 일의 마감 변경 ("마감 이틀 미뤄", "마감 금요일로")
+- other: 조회, 질문, 추천, 인사, 세부 할 일·노트·제목 수정, 그 밖의 것
+
+targets: 목록의 번호(s1, t2 …). move/resize/delete는 s번호, complete/deadline은 t번호. 해당하는 것을 모두 넣고, 모르면 [].
+date/time: 사용자가 말한 "새" 날짜(YYYY-MM-DD)·시각(HH:MM, 24시간). 말하지 않았으면 넣지 않는다. 오후 3시=15:00, 저녁 6시=18:00, 밤 9시=21:00.
+"같은 시간"이면 time을 넣지 않는다(코드가 기존 시각을 쓴다).
+minutes: 새 전체 길이(분). 2시간 반=150, 1시간=60. add_minutes: "30분 더"=30, "30분 줄여"=-30.
+shift_minutes: 모두 "1시간씩 뒤로"=60, "30분 당겨"=-30. shift_days: 마감 "이틀 미뤄"=2.
+create: title은 할 일 이름만(날짜·시각·길이 빼고). deadline은 "~까지"의 날짜. minutes는 말한 길이만.
+없는 값은 지어내지 않는다.
+
+{view}"""
+    user = (f'최근 대화:\n{history}\n\n' if history else '') + f'문장: {text}'
+    return [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]
+
+
+def ask_model(messages):
+    """One structured answer from Ollama. Tests replace this function."""
+    payload = {'model': MODEL, 'stream': False, 'think': False, 'format': SCHEMA,
+               'options': {'temperature': 0}, 'messages': messages}
+    request = urllib.request.Request(OLLAMA_URL, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    with urllib.request.urlopen(request, timeout=90) as response:
+        result = json.load(response)
+    return json.loads(result['message']['content'])
+
+
+def understand(text, ctx):
+    """The model's reading of the sentence, or None when the model is unavailable."""
+    view, s_map, t_map = build_view(ctx)
+    try:
+        parsed = ask_model(_prompt(text, ctx, view))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get('kind') not in KINDS:
+        return None
+    parsed['targets'] = [str(t).strip().lower() for t in parsed.get('targets') or [] if str(t).strip()]
+    return _checked(parsed, text), s_map, t_map
+
+
+# ---------------------------------------------------------------- the code's checks
+
+def _valid_date(value):
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError:
+        return ''
+    today = korea_now().date()
+    return day.isoformat() if today - timedelta(days=1) <= day <= today + timedelta(days=366) else ''
+
+
+def _valid_time(value):
+    match = re.fullmatch(r'(\d{1,2}):(\d{2})', str(value or '').strip())
+    if not match or int(match[1]) > 23 or int(match[2]) > 59:
+        return ''
+    return f'{int(match[1]):02d}:{match[2]}'
+
+
+def _number(value, low, high):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if low <= number <= high and number != 0 else None
+
+
+def _checked(p, text):
+    """Keep only values the sentence actually says; the code's own reading wins when it is certain."""
+    evidence = _user_evidence(text)
+    p['date'] = _valid_date(p.get('date')) if _SAYS_DATE.search(text) else ''
+    p['deadline'] = _valid_date(p.get('deadline')) if _SAYS_DATE.search(text) else ''
+    p['time'] = _valid_time(p.get('time')) if _SAYS_TIME.search(text) else ''
+    if len(_CLOCK.findall(text)) == 1 and evidence['time_value']:
+        p['time'] = evidence['time_value']  # one clock time in the sentence: the parser is exact
+    length = _SAYS_LENGTH.search(text)
+    p['minutes'] = _number(p.get('minutes'), 5, 1440) if length else None
+    p['add_minutes'] = _number(p.get('add_minutes'), -1440, 1440) if length else None
+    p['shift_minutes'] = _number(p.get('shift_minutes'), -1440, 1440) if length else None
+    p['shift_days'] = _day_shift(text) or (_number(p.get('shift_days'), -366, 366) if _SAYS_DAYS.search(text) else None)
+    if p['kind'] in ('resize', 'create') and evidence['minutes_value']:
+        # The code's duration parser is exact ('1시간 30분' = 90). '1시간으로 늘려', '2시간만' give the new length;
+        # '30분 더', '30분 줄여' change it by that much.
+        absolute = re.search(r'(?:분|시간|반)\s*(?:으로|로|만|동안)', text)
+        up, down = re.search(r'더|추가로|늘려', text), re.search(r'줄여|빼|덜|단축', text)
+        if p['kind'] == 'resize' and not absolute and (up or down):
+            p['minutes'], p['add_minutes'] = None, evidence['minutes_value'] * (-1 if down else 1)
+        elif not re.search(r'일찍|늦게', text):
+            p['minutes'], p['add_minutes'] = evidence['minutes_value'], None
+    span = re.search(r'(' + _CLOCK.pattern + r')\s*(?:부터|에서|~|-)\s*(' + _CLOCK.pattern + r')\s*(?:까지)?', text)
+    if span and p['kind'] == 'create':
+        start, end_reading = _user_evidence(span[1])['time_value'], _user_evidence(span[2])
+        end = end_reading['time_value'] or (f"{end_reading['ambiguous_hour']:02d}:00" if end_reading['ambiguous_hour'] else '')
+        if start and end and not re.search(r'오전|오후|아침|저녁|밤', span[2]) and end < start:
+            end = f'{int(end[:2]) + 12:02d}{end[2:]}'  # '오후 3시부터 5시까지': the end keeps the afternoon
+        if start and end and end > start:
+            p['time'] = start
+            p['minutes'] = (int(end[:2]) * 60 + int(end[3:])) - (int(start[:2]) * 60 + int(start[3:]))
+    if p['kind'] == 'move' and not p['shift_minutes'] and evidence['minutes_value']:
+        later, earlier = re.search(r'늦게|뒤로|미뤄|늦춰|늦추', text), re.search(r'일찍|앞당|당겨|당기|앞으로', text)
+        if bool(later) != bool(earlier):
+            p['shift_minutes'] = evidence['minutes_value'] * (1 if later else -1)
+    if p['shift_minutes'] and not _CLOCK.search(text):
+        p['time'] = ''  # '30분 일찍': the shift is the change, not a clock time the model worked out
+    p['title'] = clean_title(p.get('title'))
+    return p
+
+
+_DAY_WORDS = {'하루': 1, '이틀': 2, '사흘': 3, '나흘': 4, '닷새': 5, '일주일': 7, '한 주': 7, '한주': 7}
+
+
+def _day_shift(text):
+    """'이틀 미뤄줘' = +2, '3일 당겨줘' = -3; None unless the sentence says both how far and which way."""
+    later, earlier = re.search(r'미뤄|미루|늦춰|늦추|연장|뒤로', text), re.search(r'당겨|당기|앞당|앞으로', text)
+    if bool(later) == bool(earlier):
+        return None
+    days = next((n for word, n in _DAY_WORDS.items() if word in text), None)
+    match = re.search(r'(\d{1,3})\s*(일|주)(?!\s*(?:까지|에|요일))', text)
+    if days is None and match:
+        days = int(match[1]) * (7 if match[2] == '주' else 1)
+    return (days if later else -days) if days else None
+
+
+def clean_title(title):
+    """'발표 자료 만들어야 해' -> '발표 자료'."""
+    return re.sub(r'\s+', ' ', _TITLE_END.sub('', str(title or '').strip())).strip(' .,!?~')[:100]
+
+
+def guess_title(text):
+    """The words left after dates, times and lengths are taken out: '금요일까지 발표 자료 만들어야 해' -> '발표 자료'."""
+    rest = _CLOCK.sub(' ', text)
+    rest = _SAYS_LENGTH.sub(' ', rest)
+    rest = re.sub(r'(?:이번|다음)\s*주|오늘|내일|모레|글피|[월화수목금토일]요일|\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}-\d{2}-\d{2}', ' ', rest)
+    rest = re.sub(r'(?<=\s)(?:까지|부터|에서|에는|에|동안|씩)(?=\s|$)|^(?:까지|부터|에)\s', ' ', ' ' + rest + ' ')
+    rest = re.sub(r'(까지|부터)(?=\s)', ' ', rest)
+    return clean_title(rest)
+
+
+def _squash(text):
+    return re.sub(r'\s+', '', str(text or ''))
+
+
+def _named_todos(text, t_map):
+    """TODOs whose title is written in the sentence (spaces ignored), longest names first."""
+    plain = _squash(text)
+    found = [row for row in t_map.values() if len(_squash(row['title'])) >= 2 and _squash(row['title']) in plain]
+    found.sort(key=lambda row: -len(row['title']))
+    return [row for row in found if not any(_squash(row['title']) in _squash(other['title']) and other is not row
+                                            for other in found)]
+
+
+def _mentioned(title, text, ctx):
+    """The user named this item: a word of its title ('면담'), its short form ('졸작'), or it was just discussed."""
+    plain = _squash(text)
+    words = [word for word in str(title).split() if len(word) >= 2]
+    if _squash(title) in plain or any(word in plain for word in words):
+        return True
+    if len(words) >= 2 and words[0][0] + words[1][0] in plain:
+        return True
+    recent = ' '.join(str(m.get('content') or '') for m in ctx.messages[-6:] if m.get('role') in ('user', 'assistant'))
+    return _squash(title) in _squash(recent)
+
+
+def _targets(p, s_map, t_map, text, ctx):
+    sessions = [s_map[ref] for ref in p['targets'] if ref in s_map]
+    todos = [t_map[ref] for ref in p['targets'] if ref in t_map]
+    named = _named_todos(text, t_map)
+    if named:
+        # The title written in the sentence decides which TODO; the model may only narrow it down.
+        ids = {row['id'] for row in named}
+        sessions = [row for row in sessions if row['todo_id'] in ids]
+        todos = [row for row in todos if row['id'] in ids] or named
+    elif not _ALL.search(text):
+        # Never act on something the user did not name (e.g. '발표 자료' must not become '보고서 제출').
+        sessions = [row for row in sessions if _mentioned(row['title'], text, ctx)]
+        todos = [row for row in todos if _mentioned(row['title'], text, ctx)]
+    return sessions, todos
+
+
+def _sessions_of(todos, s_map, *, upcoming=True):
+    today = korea_now().date().isoformat()
+    ids = {row['id'] for row in todos}
+    return [row for row in s_map.values() if row['todo_id'] in ids and (not upcoming or row['work_date'] >= today)]
+
+
+def free_slots(day, minutes, todo_id, exclude_id=None, *, near=None, deadline=None, deadline_time=None, count=3):
+    """Up to three start times on that day that are in the future and overlap nothing."""
+    now = korea_now().replace(tzinfo=None)
+    starts = list(range(8 * 60, 22 * 60 + 1, 30))
+    if near:
+        hour, minute = map(int, near.split(':'))
+        anchor = hour * 60 + minute
+        starts.sort(key=lambda m: (m < anchor, abs(m - anchor), m))  # later times first: things get postponed
+    found = []
+    for start in starts:
+        clock = f'{start // 60:02d}:{start % 60:02d}'
+        if datetime.fromisoformat(f'{day}T{clock}') <= now or clock == near:
+            continue
+        ok, _ = session_valid(day, clock, minutes, deadline, deadline_time)
+        conflict, _ = session_collision(day, clock, minutes, None, todo_id, exclude_session_id=exclude_id)
+        if ok and not conflict:
+            found.append(clock)
+        if len(found) == count:
+            break
+    return sorted(found)
+
+
+def _slots_text(day, row, *, near=None):
+    slots = free_slots(day, row['minutes'], row['todo_id'], row['id'], near=near,
+                       deadline=row['deadline'], deadline_time=row['deadline_time'])
+    return f" {when_label(day)} 비어 있는 시간: {', '.join(slots)}." if slots else ''
+
+
+def _item(row):
+    return f"‘{row['title']}’({when_label(row['work_date'], row['start_time'])})"
+
+
+def _eun(word):
+    """은/는 after a Korean word: '팀 회의는', '빨래는', '치과 예약은'."""
+    code = ord(str(word or ' ')[-1]) - 0xAC00
+    return '은' if 0 <= code < 11172 and code % 28 else '는'
+
+
+_QUESTION = re.compile(r'\?\s*$|언제야|언제지|몇\s*시야|뭐야|있어\?|알려\s*줘')
+
+
+# ---------------------------------------------------------------- turning the reading into a proposal
+
+def _say(ctx, status, message, **extra):
+    print('AI > ' + message)
+    ctx.messages.append({'role': 'assistant', 'content': message})
+    key = 'question' if status == 'needs_information' else 'message'
+    return {'status': status, key: message, 'message': message, **extra}
+
+
+def _staged(ctx):
+    summary = ctx.pending['summary']
+    ctx.messages.append({'role': 'assistant', 'content': '변경 제안: ' + summary})
+    return {'status': 'awaiting_user_approval', 'summary': summary, 'pending': summary}
+
+
+def _choose(ctx, kind, rows, p, question):
+    ctx.understand_draft = {'kind': kind, 'choices': [row['id'] for row in rows], 'p': p}
+    lines = '\n'.join(f"{i}. {_item(row)}" for i, row in enumerate(rows[:8], 1))
+    return _say(ctx, 'needs_information', f'{question}\n\n{lines}')
+
+
+def _move(ctx, row, p):
+    row = _session(row['id'])
+    new_date = p.get('date') or row['work_date']
+    new_time = p.get('time') or row['start_time']
+    if p.get('shift_minutes'):
+        start = datetime.fromisoformat(f'{new_date}T{new_time}') + timedelta(minutes=p['shift_minutes'])
+        new_date, new_time = start.strftime('%Y-%m-%d'), start.strftime('%H:%M')
+    if (new_date, new_time) == (row['work_date'], row['start_time']):
+        ctx.understand_draft = {'kind': 'move', 'sid': row['id'], 'date': p.get('date')}
+        return _say(ctx, 'needs_information',
+                    f"{_item(row)} 일정을 언제로 옮길까요?{_slots_text(row['work_date'], row, near=row['start_time'])}"
+                    ' 예: 내일 오후 3시')
+    try:
+        _stage_session_fields(ctx, row, {'work_date': new_date, 'start_time': new_time})
+    except AgentError as exc:
+        ctx.understand_draft = {'kind': 'move', 'sid': row['id'], 'date': new_date}
+        reason = str(exc).replace('일정 충돌: ', '')
+        return _say(ctx, 'needs_information',
+                    f"{when_label(new_date, new_time)}에는 옮길 수 없어요 ({reason}).{_slots_text(new_date, row, near=new_time)}"
+                    ' 다른 시간을 말해 주세요.')
+    return _staged(ctx)
+
+
+def _resize(ctx, row, p):
+    row = _session(row['id'])
+    minutes = p.get('minutes') or (row['minutes'] + p['add_minutes'] if p.get('add_minutes') else None)
+    if not minutes or minutes == row['minutes'] or not 5 <= minutes <= 1440:
+        ctx.understand_draft = {'kind': 'resize', 'sid': row['id']}
+        return _say(ctx, 'needs_information',
+                    f"{_item(row)} 일정을 몇 분 동안 할까요? 지금은 {row['minutes']}분이에요. 예: 2시간 반")
+    try:
+        _stage_session_fields(ctx, row, {'minutes': minutes})
+    except AgentError as exc:
+        ctx.understand_draft = {'kind': 'resize', 'sid': row['id']}
+        return _say(ctx, 'needs_information',
+                    f"{minutes}분으로는 바꿀 수 없어요 ({str(exc).replace('일정 충돌: ', '')}). 다른 길이를 말해 주세요.")
+    return _staged(ctx)
+
+
+def _delete(ctx, rows):
+    days = sorted({row['work_date'] for row in rows})
+    result = _stage_scoped_sessions({'start': days[0], 'end': days[-1], 'ids': sorted(row['id'] for row in rows)}, ctx)
+    return _staged(ctx) if result.get('status') == 'awaiting_user_approval' else None
+
+
+def _said(title, text):
+    """A title the model wrote must come from the sentence, not from the schedule list."""
+    return any(word in _squash(text) for word in str(title).split() if len(word) >= 2)
+
+
+def _create(ctx, p, text):
+    if not _said(p['title'], text):
+        p['title'] = guess_title(text)
+    if _GENERIC_TITLE.fullmatch(p['title']):
+        p['title'] = ''
+    if _REPEAT.search(text):
+        return None
+    if not p['title']:
+        fields = {'title': '', 'scheduled_request': True, 'date': p['date'], 'time': p['time']}
+        return _ask_create(ctx, fields, '어떤 일정을 등록할까요? 예: 내일 오후 3시에 공부 1시간')
+    if p['date'] and not p['time'] and re.search(r'까지', text) and p['deadline'] in ('', p['date']):
+        p['deadline'], p['date'] = p['date'], ''  # '금요일까지 ~해야 해' is a deadline, not a start
+    title, day, clock, minutes = p['title'], p['date'], p['time'], p['minutes']
+    if not minutes and day and clock:
+        minutes = p['minutes'] = _user_evidence(text)['minutes_value']
+    fields = {'title': title, 'scheduled_request': True, 'date': day, 'time': clock}
+    if minutes:
+        fields['minutes'] = minutes
+    if p['deadline'] and not day:
+        args = {'title': title, 'content': '', 'domain': _registration_domain(title, None),
+                'deadline': p['deadline'], 'deadline_time': '', 'date': '', 'time': '', 'minutes': 0,
+                'location': '', 'project': '', 'fixed': False}
+        stage_single_creation(args, ctx)
+        return _staged(ctx) if ctx.pending else None
+    if not day and not clock:
+        return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} 언제 할까요? 예: 내일 오후 3시에 1시간")
+    if not day:
+        return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} 어느 날 할까요?")
+    if not clock:
+        return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} {when_label(day)} 몇 시에 시작할까요?")
+    if not minutes:
+        return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} 얼마나 걸릴 예정이에요? 예: 1시간, 30분")
+    ok, reason = session_valid(day, clock, minutes, None, None)
+    if not ok:
+        fields.pop('time')
+        return _ask_create(ctx, fields, f'{reason} 다른 시작 시간을 알려 주세요.')
+    args = {'title': title, 'content': '', 'domain': _registration_domain(title, None), 'deadline': '',
+            'deadline_time': '', 'date': day, 'time': clock, 'minutes': minutes, 'location': '',
+            'project': '', 'fixed': False}
+    result = stage_single_creation(args, ctx)
+    if result.get('status') == 'needs_information':
+        ctx.messages.append({'role': 'assistant', 'content': result.get('question', '')})
+        return result
+    return _staged(ctx)
+
+
+def _ask_create(ctx, fields, question):
+    result = _need_info(ctx, 'create_todo', fields, question)
+    ctx.messages.append({'role': 'assistant', 'content': question})
+    return result
+
+
+def act(p, s_map, t_map, text, ctx, *, creating=False):
+    """Stage the change the reading describes, or ask one specific question. None: not handled here.
+
+    `creating`: the rules already read the sentence as a new registration ('내일 6시에 운동 1시간 할 거야'),
+    so a reading as a change to the existing '운동' is not trusted."""
+    kind = p['kind']
+    if kind == 'other':
+        return None
+    sessions, todos = _targets(p, s_map, t_map, text, ctx)
+    # '내일 6시에 운동 1시간 할 거야': a new time with a length and no word of moving is a new plan.
+    new_plan = kind == 'move' and not _MOVE_CUE.search(text) and _user_evidence(text)['minutes_value']
+    if kind != 'create' and (creating or new_plan or not (sessions or todos or _ALL.search(text))) and (p['date'] or p['time'] or p['deadline']):
+        # Nothing the user named matches: this is something new, not a change to another item.
+        named = _named_todos(text, t_map)
+        p['title'] = p['title'] or (named[0]['title'] if named else '') or guess_title(text)
+        kind = p['kind'] = 'create'
+        if p['deadline'] == '' and p['date'] and re.search(r'까지', text) and not p['time']:
+            p['deadline'], p['date'] = p['date'], ''
+    if kind == 'create':
+        return _create(ctx, p, text)
+    if kind in ('move', 'resize', 'delete'):
+        if not sessions and todos:
+            sessions = _sessions_of(todos, s_map)
+        evidence = _user_evidence(text)
+        if kind == 'delete' and evidence['date_value'] and len(sessions) > 1:
+            sessions = [row for row in sessions if row['work_date'] == evidence['date_value']] or sessions
+        if not sessions:
+            if todos:
+                return _say(ctx, 'needs_information',
+                            f"‘{todos[0]['title']}’에는 앞으로 잡힌 일정이 없어요. 날짜와 시간을 정해서 새로 등록할까요?")
+            upcoming = _sessions_of(list(t_map.values()), s_map)[:6]
+            if not upcoming:
+                return None
+            verb = {'move': '옮길', 'resize': '길이를 바꿀', 'delete': '지울'}[kind]
+            return _choose(ctx, kind, upcoming, p, f'어떤 일정을 {verb}까요?')
+        if kind == 'delete':
+            if len(sessions) > 1 and not _ALL.search(text):
+                return _choose(ctx, kind, sessions, p, '어떤 일정을 지울까요?')
+            return _delete(ctx, sessions)
+        if kind == 'move' and len(sessions) > 1 and p.get('shift_minutes') and _ALL.search(text):
+            now = korea_now().replace(tzinfo=None)
+            started = [row for row in sessions if datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") <= now]
+            sessions = [row for row in sessions if row not in started] or sessions  # what already began stays
+            edits = []
+            for row in sessions:
+                start = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") + timedelta(minutes=p['shift_minutes'])
+                if start.date().isoformat() != row['work_date']:
+                    return _say(ctx, 'needs_information',
+                                f"{_item(row)}이 다음 날로 넘어가요. 하나씩 옮길 시간을 알려 주세요.")
+                edits.append({'session_id': row['id'], 'time': start.strftime('%H:%M')})
+            try:
+                _stage_reschedule_plan({'edits': edits}, ctx)
+            except AgentError as exc:
+                return _say(ctx, 'needs_information', f'한꺼번에 옮길 수 없어요 ({exc}). 하나씩 말해 주세요.')
+            return _staged(ctx)
+        if len(sessions) > 1:
+            today = korea_now().date().isoformat()
+            soon = [row for row in sessions if row['work_date'] == today] or sessions
+            if len({row['todo_id'] for row in sessions}) == 1 and len(soon) == 1:
+                sessions = soon
+            else:
+                verb = '옮길' if kind == 'move' else '길이를 바꿀'
+                return _choose(ctx, kind, sessions, p, f'어떤 일정을 {verb}까요?')
+        return _move(ctx, sessions[0], p) if kind == 'move' else _resize(ctx, sessions[0], p)
+    # complete / deadline work on the TODO itself.
+    if not todos and sessions:
+        todos = [_todo(tid) for tid in dict.fromkeys(row['todo_id'] for row in sessions)]
+    if len(todos) != 1:
+        return None
+    if kind == 'deadline' and not (p['deadline'] or p['date'] or p.get('shift_days')) and _QUESTION.search(text):
+        return None  # '마감 언제야?' asks; the reading path answers it
+    todo = _todo(todos[0]['id'])
+    ctx.last_todo_ids, ctx.selected_todo_id = [todo['id']], todo['id']
+    if kind == 'complete':
+        _stage_simple_todo('complete_todo', {'todo_id': todo['id']}, ctx, verified_selection=True)
+        return _staged(ctx)
+    new = p['deadline'] or (p['date'] if not p.get('shift_days') else '')
+    if not new and p.get('shift_days'):
+        if not todo['deadline']:
+            return _say(ctx, 'needs_information', f"‘{todo['title']}’에는 마감일이 없어요. 언제까지로 정할까요?")
+        new = (date.fromisoformat(todo['deadline']) + timedelta(days=p['shift_days'])).isoformat()
+    if not new or new == todo['deadline']:
+        return _say(ctx, 'needs_information', f"‘{todo['title']}’ 마감을 언제로 바꿀까요? 예: 이번 주 금요일")
+    _stage_todo_edit('update_todo', todo, _clean_todo_changes(todo, {'deadline': new}), ctx)
+    return _staged(ctx)
+
+
+def understand_turn(text, ctx, *, creating=False):
+    """Read, check and stage; None hands the sentence to the older tool-calling path."""
+    reading = understand(text, ctx)
+    if reading is None:
+        return None
+    p, s_map, t_map = reading
+    try:
+        return act(p, s_map, t_map, text, ctx, creating=creating)
+    except AgentError as exc:
+        return _say(ctx, 'needs_information', f'{exc}')
+
+
+# ---------------------------------------------------------------- the user's answer to our question
+
+_ORDINAL = re.compile(r'\s*(\d{1,2})\s*(?:번째|번)?\s*(?:일정|거|것)?\s*(?:이요|요|이야|야)?[.!]?\s*')
+
+
+def continue_draft(text, ctx):
+    """Answer to a question this layer asked. None: the answer was about something else."""
+    draft, ctx.understand_draft = ctx.understand_draft, None
+    if not draft:
+        return None
+    if re.fullmatch(r'\s*(?:취소|아니|아니요|그만|됐어|안\s*할래)[.!]?\s*', text):
+        return _say(ctx, 'cancelled', '알겠어요. 아무것도 바꾸지 않았어요.')
+    if draft.get('choices') is not None:
+        picked = _ORDINAL.fullmatch(text)
+        rows = [_session(sid) for sid in draft['choices']]
+        chosen = None
+        if picked and 1 <= int(picked[1]) <= len(rows):
+            chosen = rows[int(picked[1]) - 1]
+        else:
+            named = [row for row in rows if _squash(row['title']) in _squash(text)]
+            chosen = named[0] if len(named) == 1 else None
+        if chosen is None:
+            return None
+        ctx.messages.append({'role': 'user', 'content': text})
+        p = draft['p']
+        return {'move': _move, 'resize': _resize}.get(draft['kind'], lambda c, r, _: _delete(c, [r]))(ctx, chosen, p)
+    row = _session(draft['sid'])
+    evidence = _user_evidence(text)
+    if draft['kind'] == 'resize':
+        if not evidence['minutes_value']:
+            return None
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _resize(ctx, row, {'minutes': evidence['minutes_value']})
+    clock = evidence['time_value']
+    if not clock and evidence['ambiguous_hour']:
+        hour = evidence['ambiguous_hour']
+        clock = f'{hour + 12 if hour < 8 else hour:02d}:{_minute(text)}'
+    if not clock:
+        clock = _valid_time(text.strip())
+    if not clock and not evidence['date_value']:
+        return None
+    ctx.messages.append({'role': 'user', 'content': text})
+    return _move(ctx, row, {'date': evidence['date_value'] or draft.get('date') or '', 'time': clock or ''})
+
+
+def _minute(text):
+    match = re.search(r'(\d{1,2})\s*분|시\s*반', text)
+    return '30' if match and not match[1] else f'{int(match[1]):02d}' if match else '00'
+
+
+def names_something(text):
+    """The sentence names an existing item (or says 'all'), so a reading can pick the target itself."""
+    if _ALL.search(text):
+        return True
+    rows = db.execute("SELECT title FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료'").fetchall()
+    plain = _squash(text)
+    for row in rows:
+        words = [word for word in str(row['title']).split() if len(word) >= 2]
+        if (_squash(row['title']) in plain or any(word in plain for word in words)
+                or len(words) >= 2 and words[0][0] + words[1][0] in plain):
+            return True
+    return False
+
+
+def retry_after_rule_question(text, ctx):
+    """The rules asked a question about a change; let the model read the sentence once more."""
+    reading = understand(text, ctx)
+    if reading is None or reading[0]['kind'] not in ACTION_KINDS:
+        return None
+    p, s_map, t_map = reading
+    if p['kind'] == 'delete' and not (re.search(r'일정|약속|시간', text) or _SAYS_DATE.search(text)):
+        return None  # '데이터베이스 수업 삭제해줘': the whole TODO or one session? The rules ask that.
+    sessions, todos = _targets(p, s_map, t_map, text, ctx)
+    if not sessions and not todos:
+        return None
+    clear_work(ctx)
+    try:
+        return act(p, s_map, t_map, text, ctx)
+    except AgentError as exc:
+        return _say(ctx, 'needs_information', f'{exc}')

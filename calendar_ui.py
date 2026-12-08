@@ -11,6 +11,7 @@ from agent import todo_editor
 from agent.readers import AgentError, _session_query, editable_todos_on
 from database.connection import DB_LOCK, db, korea_now
 from services.calendar import format_session_interval
+from services.todo_details import display_titles
 from services.legacy import session_rows
 
 
@@ -90,7 +91,7 @@ def _select_from_search():
 
 
 def _return_to_chat():
-    st.session_state.active_page = '💬 AI 채팅'
+    st.session_state.active_page = '🎯 오늘'
 
 
 def _review(ctx):
@@ -126,9 +127,9 @@ def _edit_controls(todo, sessions, render_fields):
     edit = st.session_state.get('_cal_edit')
     if not edit:
         st.button('마감일 수정', key='cal_deadline_edit', on_click=_start_edit, args=('deadline', todo))
-        st.button('TODO 정보 수정', key='cal_todo_edit', on_click=_start_edit, args=('todo', todo))
+        st.button('할 일 정보 수정', key='cal_todo_edit', on_click=_start_edit, args=('todo', todo))
         for s in sessions:
-            label = f"이 회차 시간 수정 · {s['work_date']} {s['start_time']} · 회차 ID {s['id']}"
+            label = f"이 일정 시간 수정 · {s['work_date']} {s['start_time']}"
             st.button(label, key=f"cal_session_{s['id']}", on_click=_start_edit, args=('session', todo, s))
         return
     kind, original, session = edit
@@ -144,7 +145,7 @@ def _edit_controls(todo, sessions, render_fields):
                 if st.form_submit_button('변경 제안 보기'):
                     _review(todo_editor.prepare_edit(original, {'deadline': str(deadline) if deadline else ''}))
         else:
-            st.caption(f"{session['work_date']} · 회차 ID {session['id']} · {session['minutes']}분")
+            st.caption(f"{session['work_date']} {session['start_time']} · {session['minutes']}분")
             with st.form('cal_time_form'):
                 clock = st.time_input('새 시작 시간', time.fromisoformat(session['start_time']), step=60)
                 if st.form_submit_button('변경 제안 보기'):
@@ -158,17 +159,17 @@ def render_calendar(details_html, render_fields):
     st.title('캘린더')
     state = st.session_state
     if state.get('_cal_from_chat'):
-        st.button('채팅으로 돌아가기', on_click=_return_to_chat)
+        st.button('오늘 화면으로 돌아가기', on_click=_return_to_chat)
     day = state.setdefault('_cal_day', korea_now().date())
     state.setdefault('calendar_month', day)
-    scope = st.radio('조회 범위', ('날짜별', '전체 TODO 목록'), horizontal=True, key='cal_scope',
+    scope = st.radio('조회 범위', ('날짜별', '전체 TODO 목록'), horizontal=True, key='cal_scope', format_func=lambda v: v.replace('TODO', '할 일'),
                      on_change=_clear_detail, label_visibility='collapsed')
     daily = scope == '날짜별'
     if daily:
         _month_grid(day)
-        st.subheader(f'{day.month}월 {day.day}일 TODO')
+        st.subheader(f'{day.month}월 {day.day}일 할 일')
     else:
-        st.subheader('전체 TODO 목록')
+        st.subheader('전체 할 일 목록')
     with DB_LOCK:
         rows = (editable_todos_on(str(day)) if daily else
                 db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' ORDER BY id").fetchall())
@@ -185,9 +186,10 @@ def render_calendar(details_html, render_fields):
     if state.get('_cal_todo') is not None and state['_cal_todo'] not in by_id:
         _clear_detail()
     if not rows:
-        st.info('이 날짜에 해당하는 TODO가 없어.' if daily else '수정할 TODO가 없어.')
+        st.info('이 날짜에 해당하는 할 일이 없어요.' if daily else '수정할 할 일이 없어요.')
         return
     labels = {}
+    names = display_titles(rows)
     for r in rows:
         tid = r['id']
         reasons = []
@@ -200,12 +202,12 @@ def render_calendar(details_html, render_fields):
                 reasons.append('지정 수행일')
             if not reasons:
                 reasons.append('시작일' if r['schedule_date'] == str(day) else '진행 기간')
-        labels[tid] = ' · '.join([r['title'], *reasons, f'TODO ID {tid}'])
+        labels[tid] = ' · '.join([names[tid], *reasons])
     if daily and len(rows) <= 5:
         for tid, label in labels.items():
             st.button(label, key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,), use_container_width=True)
     else:
-        st.selectbox('TODO 검색 및 선택', list(labels), index=None, format_func=labels.get,
+        st.selectbox('할 일 검색 및 선택', list(labels), index=None, format_func=labels.get,
                      placeholder='제목을 입력하거나 목록에서 선택', key='cal_pick', on_change=_select_from_search)
     todo = by_id.get(state.get('_cal_todo'))
     if todo is None:

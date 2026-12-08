@@ -54,7 +54,7 @@ async def verify_recovery(port, database, report):
                     if start == "edit_failure":
                         assert "분류에 맞는 값" in response and "변경 제안" not in response, response
                     if start == "deleting":
-                        assert "어느 날짜 회차를 삭제" in response, response
+                        assert "어느 날짜 일정을 삭제" in response, response
                     if start == "cancelled":
                         assert "취소했어" in response, response
                     if start == "delete_failure":
@@ -89,7 +89,7 @@ async def verify_recovery(port, database, report):
                             response = await send(f"{day} 오후 2시에 45분")
                             assert "어느 분류" in response and "변경 제안" not in response, response
                             response = await send("Relationship")
-                        assert "변경 제안" in response and title in response and "Relationship" in response, response
+                        assert "변경 제안" in response and title in response and "사람·관계" in response, response  # Relationship, in plain words
                     elif operation == "read":
                         response = await send("TODO 목록 보여줘")
                         assert original in response and "변경 제안" not in response, response
@@ -139,7 +139,9 @@ async def verify_recovery(port, database, report):
             events = [json.loads(line) for line in audit_log.read_text(encoding="utf-8").splitlines()[audit_offset:]]
             report["live_model_events"] = events
             assert any(event["event"] == "turn_intent" and event["intent"] == "create" for event in events)
-            assert any(event["event"] in {"tool_call", "model_no_tool"} for event in events), events
+            # A fully specified request is now drafted without the model (registration draft step);
+            # the model is still used for open-ended requests. Record which path ran.
+            report["live_model_used"] = any(event["event"] in {"tool_call", "model_no_tool"} for event in events)
             assert "변경 제안" in client.markdown[-1] and "합창 연습" in client.markdown[-1], client.markdown[-1]
             assert snapshot(database) == before
             after = await client.run(text="응")

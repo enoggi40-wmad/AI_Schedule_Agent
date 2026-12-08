@@ -50,14 +50,34 @@ class AgentContextV26:
     detail_todo_id: int | None = None
     detail_selection: dict | None = None
     detail_offer: int | None = None
+    # Sub-tasks and a note written into a registration sentence, kept until the TODO is proposed.
+    creation_details: dict | None = None
+    understand_draft: dict | None = None  # a question the stage-2 reader asked (agent/understand.py)
+    understand_tried: bool = False
 
     @property
     def delete_scope_date(self):
         return (self.delete_target_draft or {}).get('date')
 
 
-DETAIL_OFFER = ('세부 할 일이나 노트도 추가할까? 세부 할 일은 쉼표로 구분해서 적고(예: 기획, 개발, 테스트) '
+DETAIL_OFFER = ('세부 할 일이나 노트도 추가할까? 세부 할 일은 쉼표나 줄바꿈으로 구분해서 적고(예: 기획, 개발, 테스트) '
                 '노트는 "노트: 내용"처럼 적어줘. 필요 없으면 "아니"라고 해줘.')
+
+
+def creation_detail_lines(args):
+    lines = []
+    if args.get('subtasks'):
+        lines.append('세부 할 일 · ' + ', '.join(args['subtasks']))
+    if args.get('notes'):
+        lines.append('노트 · ' + args['notes'])
+    return lines
+
+
+def _creation_detail_columns(args):
+    """subtasks, notes, detail and complexity for a new TODO (same rule as checklist_changes)."""
+    items = [{'title': title, 'progress': '미진행'} for title in args.get('subtasks') or []]
+    return (json.dumps(items, ensure_ascii=False), args.get('notes') or '', int(bool(items)),
+            '복잡한 TODO' if items else '단순한 TODO')
 
 
 def _change_summary(action, args, rows=None):
@@ -99,7 +119,8 @@ def _change_summary(action, args, rows=None):
         return (f"반복 TODO 등록: {args['title']} ({args['domain']}), "
                 f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
                 f"회당 {args['minutes']}분, 총 {len(args['dates'])}회"
-                + (f" / 장소 {args['location']}" if args.get('location') else ''))
+                + (f" / 장소 {args['location']}" if args.get('location') else '')
+                + ''.join('\n\n' + line for line in creation_detail_lines(args)))
     if action == 'create_todo':
         when = ' / 시간 미정'
         if args.get('date'):
@@ -116,6 +137,7 @@ def _change_summary(action, args, rows=None):
                 details.append(f"{label} · {args[key]}")
         if args.get('fixed'):
             details.append('고정 일정')
+        details.extend(creation_detail_lines(args))
         return '\n\n'.join(details)
     if action == 'update_todo':
         old = db.execute('SELECT * FROM todo WHERE id=?',(args['todo_id'],)).fetchone()
@@ -1051,9 +1073,10 @@ def _apply_pending(ctx, p):
             if not days or len(days) > 60 or days != _repeat_dates(a['start_date'], a['end_date']):
                 raise AgentError('반복 날짜 범위가 유효하지 않아. 최대 60일이야.')
             validate_creation_schedule(a, days)
+            subtasks, notes, detail, complexity = _creation_detail_columns(a)
             cur = db.execute('''INSERT INTO todo(title,content,domain,deadline,periodicity,rhythm,progress,complexity,detail,subtasks,notes,energy,minutes,project,storage,location,start_time,deadline_time,schedule_date,fixed,work_pattern,daily_minutes,weekly_count,pattern_weekdays,duration_mode)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (a['title'],'',a['domain'],'','반복','매일','미진행','단순한 TODO',0,'[]','','보통',a['minutes'],'','Weekly Timetable',a['location'],a['time'],'','',0,'매일',a['minutes'],0,'','daily'))
+                (a['title'],'',a['domain'],'','반복','매일','미진행',complexity,detail,subtasks,notes,'보통',a['minutes'],'','Weekly Timetable',a['location'],a['time'],'','',0,'매일',a['minutes'],0,'','daily'))
             todo_id=cur.lastrowid
             for day in days:
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
@@ -1071,9 +1094,10 @@ def _apply_pending(ctx, p):
                     raise AgentError('선택한 회차가 바뀌어서 등록을 중단했어.')
             if a['date']:
                 validate_creation_schedule(a, [a['date']])
+            subtasks, notes, detail, complexity = _creation_detail_columns(a)
             cur=db.execute('''INSERT INTO todo(title,content,domain,deadline,periodicity,rhythm,progress,complexity,detail,subtasks,notes,energy,minutes,project,storage,location,start_time,deadline_time,schedule_date,fixed,work_pattern,daily_minutes,weekly_count,pattern_weekdays,duration_mode)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (a['title'],a['content'],a['domain'],a['deadline'],'일회성','','미진행','단순한 TODO',0,'[]','','보통',a['minutes'],a['project'],'Weekly Timetable',a['location'],a['time'],a['deadline_time'],'',int(a['fixed']),'직접 지정' if a['date'] else 'AI 자동 분배',0,0,'','session' if a['date'] else 'total'))
+                (a['title'],a['content'],a['domain'],a['deadline'],'일회성','','미진행',complexity,detail,subtasks,notes,'보통',a['minutes'],a['project'],'Weekly Timetable',a['location'],a['time'],a['deadline_time'],'',int(a['fixed']),'직접 지정' if a['date'] else 'AI 자동 분배',0,0,'','session' if a['date'] else 'total'))
             todo_id=cur.lastrowid
             if a['date']:
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
@@ -1199,8 +1223,12 @@ def _apply_pending(ctx, p):
     if action in ('create_todo', 'create_recurring_todo'):
         ctx.last_todo_id = todo_id
         # 새 TODO 바로 다음 턴에서 세부 할 일이나 노트를 받을 수 있게 대상을 기억한다.
-        ctx.detail_todo_id = ctx.detail_offer = todo_id
-        result += '\n\n' + DETAIL_OFFER
+        ctx.detail_todo_id = todo_id
+        if a.get('subtasks') or a.get('notes'):
+            result += '\n\n' + '\n'.join(creation_detail_lines(a))
+        else:
+            ctx.detail_offer = todo_id
+            result += '\n\n' + DETAIL_OFFER
     return {'status':'committed','action':action,'message':result,'verified':True}
 
 # Ollama 공식 tool schema: type=function, function={name,description,parameters}.

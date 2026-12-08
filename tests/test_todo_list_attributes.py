@@ -46,7 +46,7 @@ class ListAttributes(unittest.TestCase):
 
     def app(self):
         app = AppTest.from_file(str(ROOT / 'app.py'), default_timeout=30).run()
-        app.sidebar.radio[0].set_value('📋 TODO 목록').run()
+        app.sidebar.radio[0].set_value('📋 할 일 목록').run()
         self.assertFalse(app.exception)
         return app
 
@@ -92,7 +92,9 @@ class ListAttributes(unittest.TestCase):
         app.checkbox(key=base+'_fixed').check()
         app.button(key='FormSubmitter:'+base+'-회차 변경 제안').click().run()
         self.assertFalse(app.exception)
-        self.assertIn('62번', app.warning[-1].value)
+        # Session 62 is the one at 2026-12-15 10:00; the screen names it by date and time, not by ID.
+        self.assertIn("'작품' 2026-12-15 10:00", app.warning[-1].value)
+        self.assertNotIn('62', app.warning[-1].value.replace('2026-12-15', ''))
         self.assertEqual(self.snapshot(), before)
         app.button(key='todo_41_edit_yes').click().run()
         expected = before[1][1] | dict(work_date=self.day(4), start_time='18:15', minutes=75, location='강의실', fixed=1)

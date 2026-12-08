@@ -121,6 +121,7 @@ def clear_work(ctx):
     ctx.draft_question = ''
     ctx.delete_target_draft = None
     ctx.approval_reconfirm = False
+    ctx.understand_draft = None
 
 
 def tool_matches_intent(name, intent):

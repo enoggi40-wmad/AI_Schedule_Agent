@@ -164,7 +164,8 @@ def run_worker(source, mode, explicit_followup):
             finally:
                 sys.setprofile(previous)
 
-        with (patch.object(api, "agent_turn_v26", observe_handler),
+        # app.py imports agent_turn_v26 from agent.controller on every rerun.
+        with (patch.object(controller, "agent_turn_v26", observe_handler),
               patch.object(controller, "ollama_chat_v26", capture_model)):
             app.chat_input[0].set_value(text).run()
         event.update(
