@@ -18,6 +18,7 @@ from services.calendar import format_session_interval, quest_date_label, quest_t
 from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
 from agent.navigation import read_day, screen_title, with_ro
+from services.priorities import empty_message, top_three
 from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from agent.daily_range import is_daily
@@ -60,6 +61,10 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)),
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) button {min-height:44px;padding:0;width:100%}
 .cal-events span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
  font-size:.75rem;color:var(--ui-accent)}
+/* One box per day: the date and its sessions sit together, so a label never reads as the next week's. */
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) {align-items:stretch!important;margin-bottom:4px}
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [data-testid="stColumn"]:has(button) {
+ background:var(--ui-card);border:1px solid var(--ui-line);border-radius:.6rem;padding:3px}
 [data-testid^="stBaseButton-primary"] {color:#14161c;font-weight:600}
 [data-testid^="stBaseButton-primary"] p {color:#14161c}
 [data-testid="stChatMessage"] {background:var(--ui-card);border-radius:1rem}
@@ -553,6 +558,21 @@ def go_to_offer(day):
         st.session_state.chat_log.append(('assistant', f'화면을 {with_ro(screen_title(day))} 바꿨어요.'))
 
 
+def first_three():
+    """먼저 할 일: the same three the chat gives for '뭐부터 할까?'. A recommendation only."""
+    with agent.DB_LOCK:
+        items = top_three()
+        empty = '' if items else empty_message()
+    with st.container(border=True, key='first_three'):
+        st.markdown('**먼저 할 일**' + (f' {len(items)}개' if items else ''))
+        if items:
+            st.markdown('\n'.join(f"{number}. **{item['todo']['title']}** — {' · '.join(item['reasons'][:2])}"
+                                   for number, item in enumerate(items, 1)))
+            st.caption('추천만 해요. 바꾸려면 카드의 수정을 누르거나 AI에게 말해 주세요.')
+        else:
+            st.caption(empty)
+
+
 def today_view():
     """Remaining work first, finished work folded, other TODOs last."""
     goto = st.session_state.pop('_goto_day', None)  # a day picked in the chat ('내일 화면 보여줘', [이동])
@@ -561,6 +581,8 @@ def today_view():
     st.session_state.setdefault('quest_date', agent.korea_now().date())
     page_header(screen_title(st.session_state['quest_date']), '할 일과 일정')
     day = st.date_input('날짜', key='quest_date')
+    if day == agent.korea_now().date():
+        first_three()
     with agent.DB_LOCK:
         # Reading the day must not replace the chat's latest query targets.
         result = agent._read_quest_log({'date': day.isoformat()}, agent.AgentContextV26())

@@ -8,7 +8,7 @@ import sqlite3
 
 from agent.actions import (AgentContextV26, _audit, _clean_todo_changes, _commit_pending, _stage, _stage_scoped_sessions,
                            _stage_session_fields, _stage_simple_todo, _stage_todo_edit, stage_selected_session)
-from agent.daily_range import plan_range
+from agent.daily_range import day_text, plan_range, session_text
 from agent.readers import AgentError, _date, _int, _session, _snapshot, _time
 from database.connection import DB_LOCK, STATES, db
 from services.legacy import session_rows
@@ -203,14 +203,19 @@ def prepare_range(snapshot, before, start, end):
     with DB_LOCK:
         todo = _current(snapshot)
         if schedule_rows(todo['id']) != before:
-            raise AgentError('화면을 연 뒤 반복 회차가 바뀌었어. 다시 확인해 줘.')
+            raise AgentError('화면을 연 뒤 일정이 바뀌었어요. 다시 열어서 확인해 주세요.')
         plan = plan_range(todo, before, start, end)
-        lines = [f"{todo['title']} · 반복 기간 {start} ~ {end}"]
-        for row in plan['removed']:
-            lines.append(f"제외 · {row['work_date']} {row['start_time']} · 회차 ID {row['id']}")
+        lines = [f"‘{todo['title']}’ 반복 기간을 {day_text(start)} ~ {day_text(end)}로 바꿔요."]
+        kept = plan['kept']
+        if kept:
+            first, last = kept[0]['work_date'], kept[-1]['work_date']
+            span = day_text(first) if first == last else f'{day_text(first)} ~ {day_text(last)}'
+            lines.append(f'그대로 둬요 · {span} 일정 {len(kept)}개는 이미 지났거나 시작해서 기록으로 남겨요.')
+        if plan['removed']:
+            lines.append('빼요 · ' + ', '.join(session_text(row) for row in plan['removed']))
         for day, clock, minutes, location, fixed in plan['added']:
-            lines.append(f"추가 · {day} {clock} · {minutes}분 · {location or '장소 미정'} · "
-                         + ('고정' if fixed else '유동'))
+            lines.append(f"더해요 · {day_text(day)} {clock} · {minutes}분" + (f' · {location}' if location else '')
+                         + (' · 고정' if fixed else ''))
         ctx = AgentContextV26(ui_mode='streamlit')
         _stage('edit_daily_range', {'todo_id': todo['id'], 'start': start, 'end': end, 'before': before, 'plan': plan},
                ctx, snapshots={'todo': dict(todo)}, summary='\n\n'.join(lines))

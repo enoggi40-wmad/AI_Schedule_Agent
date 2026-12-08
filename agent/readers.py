@@ -65,7 +65,11 @@ def _date(value, *, required=True):
 
 
 def editable_todos_on(day):
-    """One editable TODO per row, including ongoing periods and overnight work."""
+    """One editable TODO per row, including ongoing periods and overnight work.
+
+    A daily repeating TODO shows only on its own days (a session, its start or its deadline): days left out
+    of its period, such as before a later start, are not '진행 기간'.
+    """
     return db.execute("""
         WITH planned_days AS (
             SELECT todo_id, work_date FROM work_sessions
@@ -77,7 +81,8 @@ def editable_todos_on(day):
         SELECT t.* FROM todo t LEFT JOIN spans p ON p.todo_id=t.id
         WHERE t.canceled=0 AND COALESCE(t.progress,'')!='완료' AND (
             t.schedule_date=:day OR t.deadline=:day OR p.on_day=1
-            OR :day BETWEEN COALESCE(NULLIF(t.schedule_date,''), p.first_day) AND t.deadline
+            OR (:day BETWEEN COALESCE(NULLIF(t.schedule_date,''), p.first_day) AND t.deadline
+                AND COALESCE(t.work_pattern,'')!='매일' AND COALESCE(t.periodicity,'')!='매일')
             OR t.id IN (SELECT todo_id FROM work_sessions
                         WHERE work_date<:day AND (work_date=date(:day,'-1 day') OR minutes>1440)
                         AND datetime(work_date || ' ' || start_time, minutes || ' minutes') > datetime(:day))

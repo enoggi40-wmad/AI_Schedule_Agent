@@ -11,6 +11,7 @@ os.environ.update(TODO_AGENT_DB_PATH=':memory:', TODO_AGENT_DEBUG='0', AI_SCHEDU
 
 from streamlit.testing.v1 import AppTest
 from agent import todo_editor as editor
+from agent.daily_range import day_text
 from agent.readers import AgentError
 from database.connection import db, korea_now
 
@@ -108,14 +109,15 @@ class ListAttributes(unittest.TestCase):
         app.date_input(key='todo_42_schedule_last').set_value(self.first + timedelta(days=3))
         app.button(key='FormSubmitter:todo_42_schedule_range-반복 기간 변경 제안').click().run()
         self.assertFalse(app.exception)
-        self.assertIn(self.day(3), app.warning[-1].value)
+        self.assertIn(f"더해요 · {day_text(self.day(3))} 10:00", app.warning[-1].value)
         self.assertEqual(self.snapshot(), before)
         app.button(key='todo_42_edit_yes').click().run()
         rows = editor.schedule_rows(42)
         self.assertEqual(rows[:-1], before[1][2:])
         self.assertEqual([r['work_date'] for r in rows], [self.day(n) for n in (0, 2, 3)])
         p = editor.prepare_range(self.todo(42), rows, self.day(2), self.day(3))
-        self.assertIn('회차 ID 71', p.pending['summary'])
+        self.assertIn(f'빼요 · {day_text(self.day(0))} 13:00', p.pending['summary'])
+        self.assertNotIn('ID', p.pending['summary'])
         editor.confirm(p)
         self.assertEqual(editor.schedule_rows(42), rows[1:])
         self.assertEqual(self.snapshot()[0], before[0])
@@ -188,8 +190,11 @@ class ListAttributes(unittest.TestCase):
             shorten()
         with db:
             db.execute('UPDATE work_sessions SET fixed=0,work_date=? WHERE id=71', (self.day(-10),))
-        with self.assertRaisesRegex(AgentError, '시작'):
-            shorten()
+        # A session that already happened stays as a record; the new period only trims what is ahead.
+        past = shorten()
+        self.assertEqual([r['id'] for r in past.pending['args']['plan']['kept']], [71])
+        self.assertEqual(past.pending['args']['plan']['removed'], [])
+        self.assertIn(f'그대로 둬요 · {day_text(self.day(-10))} 일정 1개', past.pending['summary'])
         with db:
             db.execute('UPDATE work_sessions SET work_date=? WHERE id=71', (self.day(0),))
         p = shorten()

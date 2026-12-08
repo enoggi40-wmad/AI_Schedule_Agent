@@ -133,6 +133,16 @@ def main():
             assert app.session_state.chat_log[-1][1] == "화면을 오늘로 바꿨어요.", app.session_state.chat_log[-1]
             assert (rows("todo"), rows("work_sessions")) == before, "moving the screen changes nothing"
 
+            # 4d. 먼저 할 일 is shown only for today, and the chat gives the same answer without the model.
+            assert any(m.value.startswith("**먼저 할 일") for m in app.main.markdown)
+            app.chat_input[0].set_value("지금 뭐부터 하면 좋을까?").run()
+            assert not app.exception, app.exception
+            from services.priorities import recommend_text
+            assert app.session_state.chat_log[-1][1] == recommend_text(), app.session_state.chat_log[-1]
+            app.date_input(key="quest_date").set_value(day).run()
+            assert not any(m.value.startswith("**먼저 할 일") for m in app.main.markdown)
+            assert (rows("todo"), rows("work_sessions")) == before
+
             # 5. The TODO list shows titles without the ID column.
             app.sidebar.radio[0].set_value("📋 할 일 목록").run()
             assert not app.exception, app.exception

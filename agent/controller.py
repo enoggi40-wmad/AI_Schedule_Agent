@@ -24,6 +24,41 @@ from agent.actions import _stage_scoped_sessions, _stage_session_fields
 from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent import understand as _understand
 from agent import navigation as _navigation
+from services.priorities import recommend_text
+
+_ASK_FIRST = re.compile(r'뭐\s*(?:부터|먼저)|뭘\s*먼저|무엇부터|먼저\s*(?:할|해야|하면)|우선\s*순위|급한\s*(?:거|것|일)|'
+                        r'뭐\s*(?:해야\s*(?:해|돼|하지|할까)|하면\s*좋)')
+
+
+def day_schedule_text(day, ctx=None):
+    """One day's sessions read from the database, e.g. '12월 10일(목) 일정이에요.' and a numbered list.
+
+    The numbers match the list targets, so '1번 옮겨줘' works next. Nothing is written.
+    """
+    rows = [r for r in _session_query(day, day, include_completed=True) if not r['canceled']]
+    left = [r for r in rows if (r['progress'] or '') != '완료']
+    done = [r for r in rows if (r['progress'] or '') == '완료']
+    if ctx is not None:
+        _remember_list(ctx, 'schedule', left, day=day)
+    label = _navigation.full_label(day)
+    if not rows:
+        return f'{label}에는 일정이 없어요.'
+    def line(r):
+        return f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)" + (f" · {r['location']}" if r['location'] else '')
+    parts = [f'{label} 일정이에요.' if left else f'{label}에 남은 일정은 없어요.']
+    if left:
+        parts.append('\n'.join(f'{n}. {line(r)}' for n, r in enumerate(left, 1)))
+    if done:
+        parts.append('끝낸 일정: ' + ', '.join(line(r) for r in done))
+    return '\n\n'.join(parts)
+
+
+def _priorities_asked(text):
+    """'지금 뭐부터 하면 좋을까?', '오늘 급한 거 뭐야?' (today only; a change request is not a question)."""
+    if not _ASK_FIRST.search(text) or re.search(r'옮|미뤄|삭제|지워|등록|추가|바꿔|수정|취소|완료', text):
+        return False
+    day = _user_evidence(text)['date_value']
+    return not day or day == korea_now().date().isoformat()
 from agent.todo_details import _REQUESTS as _DETAIL_REQUESTS, detail_turn, form_turn, _find_target
 from agent.actions import creation_detail_lines
 from services.todo_details import extract_details
@@ -1549,6 +1584,11 @@ def _direct_todo_read(raw, ctx):
 
 
 def _direct_session_read(raw, ctx):
+    looked_day = _navigation.day_lookup(raw)
+    if looked_day:
+        # '목요일 일정 보여줘', '12월 10일에 뭐 있어?': the day comes from the one date reader and the list
+        # from the database, so the model can neither miscount the date nor make up an empty day.
+        return _reply(ctx, 'answered', day_schedule_text(looked_day, ctx))
     range_request = re.fullmatch(
         r'([\d년월일부터에서까지~∼～./\s-]+?)\s+(?:수행\s*)?(?:일정|회차)'
         r'\s*(?:(?:있는\s*날짜와\s*항목을?|목록)\s*)?(?:보여|알려|조회해)\s*(?:줘|주세요)[?.!]?', raw)
@@ -1579,7 +1619,7 @@ def _direct_session_read(raw, ctx):
     day = _date(day_text)
     rows = _session_query(day, day)
     if daily:
-        return _display_session_list(ctx, rows, day)
+        return _reply(ctx, 'answered', day_schedule_text(day, ctx))
     if title_only:
         clock = clock_value(title_only[1].strip())
         if not clock:
@@ -1992,6 +2032,10 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
         # '오늘 날짜 홈으로 이동해': the screen changes, not a schedule. Open questions and proposals stay.
         ctx.messages.append({'role': 'user', 'content': text})
         return _reply(ctx, 'navigate', f'화면을 {_navigation.with_ro(_navigation.screen_title(screen_day))} 바꿨어요.', day=screen_day)
+    if not registration_value and _priorities_asked(text):
+        # '지금 뭐부터 하면 좋을까?': the same three as the top of the 일정 screen, chosen by code.
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _reply(ctx, 'answered', recommend_text())
     if ctx.understand_draft and text and not registration_value:
         answered = _understand.continue_draft(text, ctx)
         if answered is not None:

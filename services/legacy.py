@@ -43,10 +43,13 @@ def dateparse(value):
             return ''
     for i, dayname in enumerate('월화수목금토일'):
         if dayname + '요일' in value:
-            days = (i - today.weekday()) % 7
-            if '다음 주' in value or '다음주' in value:
-                days += 7
-            return str(today + timedelta(days=days))
+            # 이번 주/다음 주는 달력의 주(월~일)로 센다. 요일만 말하면 오늘부터 가장 가까운 그 요일.
+            monday = today - timedelta(days=today.weekday())
+            if re.search(r'다음\s*주', value):
+                return str(monday + timedelta(days=7 + i))
+            if re.search(r'이번\s*주', value):
+                return str(monday + timedelta(days=i))
+            return str(today + timedelta(days=(i - today.weekday()) % 7))
     return ''
 
 

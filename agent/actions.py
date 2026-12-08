@@ -13,7 +13,7 @@ from services.calendar import format_session_interval
 from agent.time_values import HOUR_NUMBER, MINUTE_NUMBER, clock_value, extract_duration
 from agent.deadlines import overdue_sessions, plan_deadline
 from agent.creation_conflict import conflict_state, creation_collision, validate_move
-from agent.daily_range import apply_range
+from agent.daily_range import apply_range, day_text
 from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _explicit_ids, _LEADING_LIST_POSITION)
 
 @dataclass
@@ -1072,7 +1072,7 @@ def _apply_pending(ctx, p):
             result=f"'{todo['title']}'에 {len(days)}개 수행 회차를 등록했어. 캘린더 탭에서 확인해 줘."
         elif action == 'edit_daily_range':
             apply_range(_todo(a['todo_id']), a)
-            result = f"반복 기간을 {a['start']} ~ {a['end']}로 변경했어."
+            result = f"반복 기간을 {day_text(a['start'])} ~ {day_text(a['end'])}로 바꿨어요."
         elif action=='create_recurring_todo':
             # 한 번의 트랜잭션에서 TODO + 모든 Work Session을 원자적으로 등록한다.
             days = a['dates']
