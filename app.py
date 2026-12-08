@@ -23,6 +23,7 @@ from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from agent.daily_range import is_daily
 from todo_list_schedule_ui import basic_fields, iso_value, schedule_form
+from services import speech
 
 st.set_page_config(page_title='AI Personal Schedule Agent', page_icon='📅', layout='wide')
 require_login()
@@ -622,6 +623,47 @@ def today_view():
             quest_card(todos[selected], [], date_label=dates[selected])
 
 
+VOICE_HINT = "말로 입력: '음성인식 입력'을 누르고 말한 뒤 '음성인식 완료'를 누르세요."
+VOICE_EMPTY = '잘 안 들렸어요. 마이크 가까이에서 다시 말해 주세요.'
+
+
+def _voice_send():
+    text = str(st.session_state.get('voice_edit') or '').strip()
+    st.session_state.pop('_voice_text', None)
+    if text:
+        st.session_state['_voice_send'] = text
+
+
+def _voice_clear():
+    st.session_state.pop('_voice_text', None)
+
+
+def voice_input(box):
+    """Under the chat: record, turn into text on this laptop, let the user check it, then send."""
+    if not speech.available():
+        return
+    from streamlit_mic_recorder import mic_recorder
+    box.caption(VOICE_HINT)
+    with box:
+        audio = mic_recorder(start_prompt='음성인식 입력', stop_prompt='음성인식 완료', just_once=True,
+                             use_container_width=True, key='voice')
+    if audio:
+        with box, st.spinner('알아듣는 중…'):
+            try:
+                text = speech.transcribe(audio['bytes'])
+            except Exception:  # noqa: BLE001 - a broken recording must not break the page
+                text = ''
+        if text:
+            st.session_state['_voice_text'] = st.session_state['voice_edit'] = text
+        else:
+            box.info(VOICE_EMPTY)
+    if st.session_state.get('_voice_text'):
+        box.text_area('알아들은 말 · 고친 뒤 보내도 돼요', key='voice_edit')
+        send, clear = box.columns(2)
+        send.button('보내기', key='voice_send', type='primary', on_click=_voice_send, use_container_width=True)
+        clear.button('지우기', key='voice_clear', on_click=_voice_clear, use_container_width=True)
+
+
 def chat_history():
     log = st.session_state.chat_log
     older, recent = log[:-CHAT_RECENT], log[-CHAT_RECENT:]
@@ -644,11 +686,12 @@ if page == TODAY:
         today_view()
     chat_panel = chat_col.container(key='chat_panel')
     chat_panel.markdown('<div id="ai-chat"></div>\n\n##### AI에게 말하기', unsafe_allow_html=True)
-    example = st.session_state.pop('_example', None)
+    example = st.session_state.pop('_example', None) or st.session_state.pop('_voice_send', None)
     examples = chat_panel.container()
     conversation = chat_panel.container()  # drawn above the input even though it is filled after reading it
     # Inline, not pinned: a pinned chat input makes the page open scrolled to the bottom.
     user_text = chat_panel.container().chat_input('예: 내일 오후 6시에 운동할 거야') or example
+    voice_input(chat_panel.container(key='voice_box'))
     if not st.session_state.chat_log and not user_text and not st.session_state.agent_ctx.pending:
         examples.caption('일정 등록, 옮기기, 길이 바꾸기, 삭제, 완료를 평소 말투로 말하면 돼요. '
                          '저장하기 전에 꼭 확인을 받아요.')

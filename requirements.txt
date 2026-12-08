@@ -1,1 +1,6 @@
 streamlit>=1.36,<2
+# 음성인식 입력 (노트북 안에서 글자로 바꿈)
+streamlit-mic-recorder==0.0.8
+faster-whisper==1.2.1
+# faster-whisper 1.2.1은 av 16 이상과 맞지 않는다 (open()의 metadata_errors 인자)
+av>=11,<16
