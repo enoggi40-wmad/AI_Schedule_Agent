@@ -37,20 +37,34 @@ def _start_edit(kind, todo, session=None):
     st.session_state['_cal_edit'] = (kind, dict(todo), dict(session) if session else None)
 
 
+DOT_CLASS = {'Class Study': 'study', 'Careers': 'career', 'Relationship': 'people', 'Lifestyle': 'life'}
+LEGEND = (('study', '공부'), ('career', '진로·일'), ('people', '사람·관계'), ('life', '생활'))
+MAX_DOTS = 4
+
+
 def _month_grid(day):
     first = day.replace(day=1)
     last = day.replace(day=calendar.monthrange(day.year, day.month)[1])
     today = korea_now().date()
     with DB_LOCK:
         events = _session_query(str(first), str(last))
-        deadlines = db.execute("""SELECT deadline,title FROM todo WHERE canceled=0
+        deadlines = db.execute("""SELECT id,deadline,title,domain FROM todo WHERE canceled=0
             AND COALESCE(progress,'')!='완료' AND deadline BETWEEN ? AND ? ORDER BY id""",
                                      (str(first), str(last))).fetchall()
-    labels = defaultdict(list)
+    # One circle per TODO per day: its sessions that day go into one tooltip, and a deadline that day
+    # turns the circle filled. day -> {todo_id: {'lines', 'css', 'due'}}
+    marks = defaultdict(dict)
     for r in events:
-        labels[r['work_date']].append(f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)")
+        mark = marks[r['work_date']].setdefault(r['todo_id'], {
+            'lines': [], 'css': DOT_CLASS.get(r['domain'], 'etc'), 'due': False})
+        mark['lines'].append(f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)")
     for r in deadlines:
-        labels[r['deadline']].append(f"마감 · {r['title']}")
+        mark = marks[r['deadline']].setdefault(r['id'], {
+            'lines': [], 'css': DOT_CLASS.get(r['domain'], 'etc'), 'due': False})
+        mark['due'] = True
+        mark['lines'].append(f"마감 · {r['title']}")
+    labels = {day: [(' / '.join(m['lines']), m['css'], m['due']) for m in by_todo.values()]
+              for day, by_todo in marks.items()}
 
     with st.container():
         prev, center, nxt = st.columns([1, 3, 1])
@@ -61,6 +75,9 @@ def _month_grid(day):
                    args=(last + timedelta(days=1),), use_container_width=True)
     with st.expander('다른 날짜로 이동'):
         st.date_input('이동할 날짜', key='calendar_month', on_change=_jump_to_date)
+    st.markdown('<div class="cal-legend">' + ''.join(
+        f'<span><i class="dot {css}"></i>{name}</span>' for css, name in LEGEND)
+        + '<span><i class="dot due"></i>마감</span></div>', unsafe_allow_html=True)
     with st.container():
         for column, weekday in zip(st.columns(7), '월화수목금토일'):
             column.markdown(f'<div class="weekday">{weekday}</div>', unsafe_allow_html=True)
@@ -70,16 +87,19 @@ def _month_grid(day):
                     column.write('')
                     continue
                 cell = day.replace(day=number)
-                entries = labels[cell.isoformat()]
-                hint = '\n'.join([cell.isoformat() + (' · 오늘' if cell == today else ''), *entries])
+                entries = labels.get(cell.isoformat(), [])
+                hint = '\n'.join([cell.isoformat() + (' · 오늘' if cell == today else ''), *(e[0] for e in entries)])
                 column.button(str(number), key=f'cal_day_{cell}', help=hint,
                               type='primary' if cell == day else 'secondary',
                               use_container_width=True, on_click=open_calendar_day, args=(cell,))
                 if entries:
-                    snippets = ''.join(f'<span>{html.escape(label)}</span>' for label in entries[:4])
-                    if len(entries) > 4:
-                        snippets += f'<span>+{len(entries) - 4}개</span>'
-                    column.markdown(f'<div class="cal-events">{snippets}</div>', unsafe_allow_html=True)
+                    # An empty circle per session in its category colour, a filled one for a deadline; the words stay in
+                    # each dot's tooltip and in the day list below.
+                    dots = ''.join(f'<i class="dot {css}{" due" if due else ""}" title="{html.escape(text)}"></i>'
+                                   for text, css, due in entries[:MAX_DOTS])
+                    if len(entries) > MAX_DOTS:
+                        dots += f'<b>+{len(entries) - MAX_DOTS}</b>'
+                    column.markdown(f'<div class="cal-events">{dots}</div>', unsafe_allow_html=True)
 
 
 def _jump_to_date():

@@ -1,8 +1,9 @@
 """Edit and delete TODOs from the TODO list screen on a synthetic SQLite DB (AppTest + editor)."""
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -24,6 +25,12 @@ def main():
         from services.todo_details import checklist
 
         day = (korea_now().date() + timedelta(days=2)).isoformat()
+        later = lambda n: (korea_now().date() + timedelta(days=n)).isoformat()  # noqa: E731
+
+        def short(value):
+            value = date.fromisoformat(value)
+            year = '' if value.year == korea_now().year else f'{value.year}년 '
+            return f'{year}{value.month}월 {value.day}일'
         items = json.dumps([{"title": "기획", "progress": "완료", "id": 3},
                             {"title": "개발", "progress": "미진행"}], ensure_ascii=False)
         with db:
@@ -90,6 +97,13 @@ def main():
         with db:
             db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes) "
                        "VALUES(4,'독서','Lifestyle','미진행',20,'[]','')")
+            # 기간 column: sessions give first ~ last day; a deadline alone gives '~ day'.
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes,deadline) "
+                       "VALUES(5,'발표','Careers','미진행',30,'[]','',?)", (later(9),))
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes) "
+                       "VALUES(6,'영어','Class Study','미진행',30,'[]','')")
+            db.executemany("INSERT INTO work_sessions(todo_id,work_date,start_time,minutes) VALUES(6,?,'09:00',30)",
+                           [(later(3),), (later(5),)])
         app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
         app.sidebar.radio[0].set_value(TODOS).run()
         assert not app.exception, app.exception
@@ -99,8 +113,18 @@ def main():
         app.button(key="FormSubmitter:todo_4_form-저장").click().run()
         assert not app.exception, app.exception
         assert rows()[4]["title"] == "독서 기록" and rows()[4]["notes"] == "한 장씩"
-        assert any("저장했어" in s.value for s in app.success)
-        assert any(row == "독서 기록" for row in app.dataframe[0].value["제목"])
+        assert any("저장했어요" in s.value for s in app.success)
+        assert not any(re.search(r'ID|TODO|Lifestyle', s.value) for s in app.success), [s.value for s in app.success]
+        table = app.dataframe[0].value
+        assert any(row == "독서 기록" for row in table["제목"])
+        period = dict(zip(table["제목"], table["기간"]))
+        assert period["독서 기록"] == "미정", period
+        assert period["발표"] == f"~ {short(later(9))}", period
+        assert period["영어"] == f"{short(later(3))} ~ {short(later(5))}", period
+        with db:  # only for the 기간 check; the steps below count TODOs
+            db.execute("DELETE FROM work_sessions WHERE todo_id=6")
+            db.execute("DELETE FROM todo WHERE id IN (5, 6)")
+        app.run()
 
         # A TODO without sub-tasks can get its first ones, and later ones are appended.
         assert checklist(rows()[4]) == []

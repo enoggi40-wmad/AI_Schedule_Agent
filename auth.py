@@ -6,6 +6,8 @@ import time
 
 import streamlit as st
 
+# 12-08 우진님 결정: 혼자 쓰니까 로그인 창을 끈다(공개 주소는 그대로). 다시 켜려면 True로 바꾸면 된다.
+LOGIN_REQUIRED = False
 MIN_LENGTH = 12
 MAX_FAILURES = 5
 LOCK_SECONDS = 300
@@ -35,7 +37,7 @@ def _password():
 
 def require_login():
     """Stop the script unless this browser session has entered the password."""
-    if os.environ.get('AI_SCHEDULE_NO_LOGIN') == '1':  # automated tests only
+    if not LOGIN_REQUIRED or os.environ.get('AI_SCHEDULE_NO_LOGIN') == '1':  # switched off, or automated tests
         return
     if st.session_state.get('auth_ok') is True:
         return

@@ -60,12 +60,21 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)),
 .cal-month {display:block;text-align:center;white-space:nowrap;padding:.45rem 0}
 .weekday {text-align:center;color:var(--ui-muted);font-size:.8rem}
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) button {min-height:44px;padding:0;width:100%}
-.cal-events span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
- font-size:.75rem;color:var(--ui-accent)}
+/* Calendar: an empty circle per session in its category colour, a filled one for a deadline. */
+.cal-events {display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;min-height:12px;padding-bottom:12px}
+.cal-events b {font-size:.7rem;font-weight:500;color:var(--ui-muted);line-height:1}
+.cal-legend {display:flex;flex-wrap:wrap;gap:.35rem 1rem;font-size:.8rem;color:var(--ui-muted);margin:.25rem 0 .5rem}
+.cal-legend span {display:inline-flex;align-items:center;gap:.35rem}
+.dot {display:inline-block;width:8px;height:8px;border-radius:50%;background:transparent;border:2px solid var(--dot);
+ box-sizing:border-box}
+.dot.due {background:var(--dot)}
+.cal-legend .dot.due {--dot:var(--ui-muted)}
+.dot.study {--dot:#6ea8fe} .dot.career {--dot:#f4a259} .dot.people {--dot:#e58fb8} .dot.life {--dot:#6cc28a}
+.dot.etc {--dot:#9aa0aa}
 /* One box per day: the date and its sessions sit together, so a label never reads as the next week's. */
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) {align-items:stretch!important;margin-bottom:4px}
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [data-testid="stColumn"]:has(button) {
- background:var(--ui-card);border:1px solid var(--ui-line);border-radius:.6rem;padding:3px}
+ background:var(--ui-card);border:1px solid var(--ui-line);border-radius:.6rem;padding:3px 3px 7px}
 [data-testid^="stBaseButton-primary"] {color:#14161c;font-weight:600}
 [data-testid^="stBaseButton-primary"] p {color:#14161c}
 [data-testid="stChatMessage"] {background:var(--ui-card);border-radius:1rem}
@@ -88,10 +97,8 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [d
  [data-testid="stMainBlockContainer"] {padding-inline:1rem}
  [data-testid="stChatMessage"] {min-width:0;overflow-wrap:anywhere}
  .quest-card {padding:.9rem}
- .cal-events span {display:none}
- [data-testid="stColumn"]:has(.cal-events) button p::after {
-  content:'';display:block;width:4px;height:4px;margin:auto;background:currentColor;border-radius:50%}
- [data-testid="stMarkdownContainer"]:has(.cal-events) {display:none}
+ .cal-events {gap:2px}
+ .cal-events .dot {width:6px;height:6px;border-width:1.5px}
 }
 </style>""", unsafe_allow_html=True)
 
@@ -664,6 +671,31 @@ def voice_input(box):
         clear.button('지우기', key='voice_clear', on_click=_voice_clear, use_container_width=True)
 
 
+def todo_periods():
+    """First and last session day of every TODO: {todo_id: (first, last)}."""
+    return {row[0]: (row[1], row[2]) for row in agent.db.execute(
+        'SELECT todo_id, MIN(work_date), MAX(work_date) FROM work_sessions GROUP BY todo_id')}
+
+
+def _short_day(value):
+    try:
+        day = date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return ''
+    year = '' if day.year == agent.korea_now().year else f'{day.year}년 '
+    return f'{year}{day.month}월 {day.day}일'
+
+
+def period_label(todo, span):
+    """'12월 1일 ~ 12월 13일': from the start day (or first session) to the last session (or deadline)."""
+    first, last = span or ('', '')
+    start = _short_day(todo['schedule_date'] or first)
+    end = _short_day(last or todo['deadline'])
+    if start and end:
+        return start if start == end else f'{start} ~ {end}'
+    return start or (f'~ {end}' if end else '미정')
+
+
 def chat_history():
     log = st.session_state.chat_log
     older, recent = log[:-CHAT_RECENT], log[-CHAT_RECENT:]
@@ -816,14 +848,16 @@ else:
     page_header('할 일 목록', '할 일 세부사항 확인과 수정')
     flash = st.session_state.pop('_todo_flash', None)
     if flash:
-        getattr(st, flash[0])(flash[1])
+        getattr(st, flash[0])(plain(flash[1]))  # no IDs, '공부' not 'Class Study'
     with agent.DB_LOCK:
         rows=agent.active_todos()
+        spans = todo_periods()
     if not rows:
         st.info('등록된 할 일이 없어요. 오늘 화면에서 AI에게 말해서 추가해 보세요.')
     else:
         names = display_titles(rows)
         st.dataframe([{'제목':names[r['id']],'분야':domain_label(r['domain']),
+                       '기간':period_label(r, spans.get(r['id'])),
                        '마감':r['deadline'],'진행 상태':r['progress'],
                        '세부 할 일':detail_summary(r)} for r in rows],
                      hide_index=True,use_container_width=True)

@@ -1126,7 +1126,7 @@ def _apply_pending(ctx, p):
                 db.execute(f'UPDATE todo SET {key}=? WHERE id=?',(value,a['todo_id']))
             result=f"TODO {a['todo_id']}번의 {', '.join(a['changes'])} 항목을 수정했어."
             if action == 'update_todo_details':
-                result = '저장했어. ' + p['summary']
+                result = '저장했어요. ' + p['summary']
             elif a.get('moves'):
                 result = f"‘{row['title']}’ 마감과 수행 회차 {len(a['moves'])}개의 일정을 함께 변경했어."
         elif action in ('complete_todo','cancel_todo'):
