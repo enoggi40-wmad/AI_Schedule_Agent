@@ -94,7 +94,8 @@ class ListAttributes(unittest.TestCase):
         app.button(key='FormSubmitter:'+base+'-회차 변경 제안').click().run()
         self.assertFalse(app.exception)
         # Session 62 is the one a day after the first, at 10:00; the screen names it by date and time, not by ID.
-        self.assertIn(f"'작품' {self.day(1)} 10:00", app.warning[-1].value)
+        from agent.actions import _day_word
+        self.assertIn(f"‘작품’을 {_day_word(self.day(1))} 10:00", app.warning[-1].value)
         self.assertNotIn('62', app.warning[-1].value.replace(self.day(1), '').replace(self.day(4), ''))
         self.assertEqual(self.snapshot(), before)
         app.button(key='todo_41_edit_yes').click().run()

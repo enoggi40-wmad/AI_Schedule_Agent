@@ -63,6 +63,8 @@ from agent.todo_details import _REQUESTS as _DETAIL_REQUESTS, detail_turn, form_
 from agent.actions import creation_detail_lines, pick_suggested, stage_selected_session, suggest_for_draft
 from agent import time_suggest as _time_suggest
 from services.todo_details import extract_details
+from agent.daily_range import day_text
+from agent.actions import _object_particle
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -275,6 +277,21 @@ def _user_title(raw, previous=''):
         return (title+' 일정')[:200] if title else ''
     m=re.search(r'(운동|독서|공부|과제|회의|산책|헬스)',raw)
     return (m.group(1)+' 일정') if m else ''
+def _repeat_span(raw, d):
+    """'오후 1시부터 11시까지' -> start 13:00 and 600 minutes, for every repeat path."""
+    span = _understand.time_span(raw)
+    if span:
+        d['time'], d['minutes'] = span
+        d.pop('ambiguous_hour', None)
+    return bool(span)
+
+
+def _plain_repeat_title(title):
+    """'인간관계론 공부 일정' -> '인간관계론 공부'; a bare '일정' stays."""
+    trimmed = re.sub(r'\s*(?:일정|스케줄|스케쥴)$', '', title or '').strip()
+    return trimmed if len(trimmed) >= 2 else title
+
+
 def _repeat_question(ctx):
     d = ctx.repeat_draft
     if not d.get('title'):
@@ -288,17 +305,17 @@ def _repeat_question(ctx):
         q = '언제부터 언제까지 진행할까? 날짜 범위를 알려줘.'
     elif not d.get('repeat_daily'):
         q = (
-            f"{d['start_date']}부터 "
-            f"{d['end_date']}까지 매일 반복하는 일정이야?"
+            f"{day_text(d['start_date'])}부터 "
+            f"{day_text(d['end_date'])}까지 매일 하는 일정이야?"
         )
     elif d.get('ambiguous_hour'):
         q = f"{d['ambiguous_hour']}시는 오전이야, 오후야?"
     elif not d.get('time'):
-        q = '매일 몇 시에 시작할까?'
+        q = '매일 몇 시에 시작할까? 예: 오후 7시, 또는 오후 1시부터 3시까지'
     elif not d.get('minutes'):
         q = (
-            f"'{d['title']}'을(를) 한 번 진행하는 데 "
-            '얼마나 걸릴 예정이야? 예: 1시간'
+            f"‘{d['title']}’{_object_particle(d['title'])} 한 번 하는 데 "
+            '얼마나 걸릴 예정이야? 예: 1시간, 또는 오후 1시부터 3시까지'
         )
     else:
         return _stage_repeat(ctx)
@@ -384,7 +401,7 @@ def _stage_repeat(ctx):
     # 실제 등록할 날짜 범위로 시작일 조정
     args = {
         'title': d['title'],
-        'domain': d.get('domain', 'Lifestyle'),
+        'domain': d.get('domain') or _registration_domain(d['title'], None),
         'start_date': future_days[0],
         'end_date': future_days[-1],
         'dates': future_days,
@@ -510,6 +527,7 @@ def _repeat_turn(raw,ctx):
         d.pop('ambiguous_hour',None)
     if evidence['minutes_value']:
         d['minutes']=evidence['minutes_value']
+    _repeat_span(raw, d)
     return _repeat_question(ctx)
 def _start_repeat(raw,ctx):
     r=_user_range(raw, with_span=True)
@@ -523,13 +541,14 @@ def _start_repeat(raw,ctx):
     bounds, (start, end) = r
     title_text = re.sub(r'\b(?:매일|날마다|하루마다)\b|(?<!\S)반복\s+(?=일정\s*(?:등록|추가))',
                         ' ', raw[:start] + ' ' + raw[end:]).strip()
-    title = _schedule_title(title_text) or _user_title(title_text)
+    title = _plain_repeat_title(_schedule_title(title_text) or _user_title(title_text))
     evidence=_user_evidence(raw)
     d={'start_date':bounds[0],'end_date':bounds[1], 'title':title,
        'repeat_daily':bool(re.search(r'매일|날마다|하루마다',raw))}
     if evidence['time_value']: d['time']=evidence['time_value']
     if evidence['ambiguous_hour']: d['ambiguous_hour']=evidence['ambiguous_hour']
     if evidence['minutes_value']: d['minutes']=evidence['minutes_value']
+    _repeat_span(raw, d)
     ctx.repeat_draft=d
     return _repeat_question(ctx)
 def _start_named_work(raw, ctx):
@@ -565,6 +584,7 @@ def _start_named_work(raw, ctx):
         draft['ambiguous_hour'] = evidence['ambiguous_hour']
     if evidence['minutes_value']:
         draft['minutes'] = evidence['minutes_value']
+    _repeat_span(raw, draft)
     ctx.repeat_draft = draft
     return _repeat_question(ctx)
 def _show_calendar(ctx):
@@ -623,6 +643,7 @@ def _calendar_missing_turn(raw,ctx):
         if ev['time_value']: fields['time']=ev['time_value']
         if ev['ambiguous_hour']: fields['ambiguous_hour']=ev['ambiguous_hour']
         if ev['minutes_value']: fields['minutes']=ev['minutes_value']
+        _repeat_span(raw, fields)
         ctx.repeat_draft=fields
         return _repeat_question(ctx)
     ev=_user_evidence(raw)
@@ -1300,6 +1321,14 @@ def _direct_reschedule(raw, ctx):
                              destination=_date(dates[1]) if len(dates) == 2 else ev['date_value'],
                              time=ev['time_value'] if not ev['invalid_time'] else '')
     target = matches[0]
+    span = _understand.time_span(raw)
+    if span and len(dates) <= 2:
+        # '12월 15일 DB공부 오후 3시부터 5시 반까지로 옮겨줘': the range gives the start and the length.
+        ctx.last_session_ids, ctx.last_session_id = {target['id']}, target['id']
+        destination = _date(dates[1]) if len(dates) == 2 else target['work_date']
+        _stage_session_fields(ctx, _session(target['id']),
+                              {'work_date': destination, 'start_time': span[0], 'minutes': span[1]})
+        return _understand._staged(ctx)
     if ev['invalid_time']:
         return _reply(ctx, 'needs_information', '유효하지 않은 시작 시각이야. 00:00~23:59 사이로 알려줘.')
     if ev['ambiguous_hour']:
@@ -2053,6 +2082,47 @@ def _todo_slots(ctx, todo, *, mode=None):
     return _reply(ctx, 'needs_information', message)
 
 
+_END_FIX = re.compile(r'까지|라고|이라고|끝(?:나|내|은|는|시간|시각)')
+
+
+def _pending_move_fix(text, ctx):
+    """'5시 30분이라고', '3시부터 5시 반까지' right after a move proposal: the same session, a new proposal.
+
+    Before, the model answered with a proposal-looking text while the real proposal was dropped,
+    so the following '좋아' found nothing to save."""
+    pending = ctx.pending
+    if not pending or pending['action'] != 'reschedule_session' or 'moves' in pending['args']:
+        return None
+    if text.lower().strip().rstrip('.!') in YES_WORDS | NO_WORDS:
+        return None
+    args = pending['args']
+    span = _understand.time_span(text)
+    if span:
+        start, minutes = span
+    else:
+        if not _END_FIX.search(text) or re.search(r'옮|미뤄|당겨|삭제|지워|취소|오늘|내일|모레|요일|\d+\s*월', text):
+            return None
+        end, sure = _understand._clock_reading(text)
+        if end is None:
+            return None
+        start = args['time']
+        begin = int(start[:2]) * 60 + int(start[3:])
+        if not sure and end <= begin:
+            end += 720
+        if end <= begin:
+            return None
+        minutes = end - begin
+    ctx.last_user_text = text
+    ctx.messages.append({'role': 'user', 'content': text})
+    try:
+        _stage_session_fields(ctx, _session(args['session_id']),
+                              {'work_date': args['date'], 'start_time': start, 'minutes': minutes})
+    except AgentError as exc:
+        return _reply(ctx, 'needs_information',
+                      f"그 시간으로는 바꿀 수 없어요 ({str(exc).replace('일정 충돌: ', '')}). 다른 시간을 말해 주세요.")
+    return _understand._staged(ctx)
+
+
 def _slot_turn(text, ctx):
     """A6: suggest free times instead of asking for them, and take a pick, '더 늦게', '주말로', ...
 
@@ -2115,7 +2185,7 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
     text = raw.strip()
     ctx.understand_tried = False
     if text and not registration_value:
-        suggested = _slot_turn(text, ctx)
+        suggested = _pending_move_fix(text, ctx) or _slot_turn(text, ctx)
         if suggested is not None:
             return suggested
     screen_day = None if registration_value else _navigation.navigation_day(text)
@@ -2739,6 +2809,10 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
                 answer='일정 작업을 실행하지 못했어. 등록할 날짜와 내용을 알려주면 확인해 볼게.'
             if not ctx.pending and _CONFIRM_ASK.search(answer):
                 answer = FAKE_QUESTION_TEXT
+            if not ctx.pending and re.search(r'변경\s*제안|→', answer):
+                # A proposal only exists when the code staged one; text that looks like one would be saved by nothing.
+                answer = ('변경 제안을 만들지 못했어요. 바꿀 일정과 시간을 다시 말해 주세요. '
+                          '예: 데이터 베이스 공부 오후 3시부터 5시 반까지로 옮겨줘')
             if re.search(r'등록했|삭제했|변경했|수정했|완료했|저장했', answer):
                 answer='아직 DB 변경이 확인되지 않았어. 먼저 실제 일정을 조회하고 승인받아야 해.'
             return _reply(ctx,'answered',answer)

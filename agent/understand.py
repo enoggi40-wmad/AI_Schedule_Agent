@@ -210,16 +210,13 @@ def _checked(p, text):
             p['minutes'], p['add_minutes'] = None, evidence['minutes_value'] * (-1 if down else 1)
         elif not re.search(r'일찍|늦게', text):
             p['minutes'], p['add_minutes'] = evidence['minutes_value'], None
-    span = re.search(r'(' + _CLOCK.pattern + r')\s*(?:부터|에서|~|-)\s*(' + _CLOCK.pattern + r')\s*(?:까지)?', text)
-    if span and p['kind'] == 'create':
-        start, end_reading = _user_evidence(span[1])['time_value'], _user_evidence(span[2])
-        end = end_reading['time_value'] or (f"{end_reading['ambiguous_hour']:02d}:00" if end_reading['ambiguous_hour'] else '')
-        if start and end and not re.search(r'오전|오후|아침|저녁|밤', span[2]) and end < start:
-            end = f'{int(end[:2]) + 12:02d}{end[2:]}'  # '오후 3시부터 5시까지': the end keeps the afternoon
-        if start and end and end > start:
-            p['time'] = start
-            p['minutes'] = (int(end[:2]) * 60 + int(end[3:])) - (int(start[:2]) * 60 + int(start[3:]))
-    if p['kind'] == 'move' and not p['shift_minutes'] and evidence['minutes_value']:
+    span = time_span(text)
+    if span and p['kind'] in ('create', 'move'):
+        # '오후 3시 ~ 5시반', '3시부터 5시 반까지', '15:00-17:30': the start and the length both come from the code.
+        p['time'], p['minutes'] = span
+        if p['kind'] == 'move':
+            p['span_minutes'], p['shift_minutes'] = span[1], None
+    if p['kind'] == 'move' and not p['shift_minutes'] and not p.get('span_minutes') and evidence['minutes_value']:
         later, earlier = re.search(r'늦게|뒤로|미뤄|늦춰|늦추', text), re.search(r'일찍|앞당|당겨|당기|앞으로', text)
         if bool(later) != bool(earlier):
             p['shift_minutes'] = evidence['minutes_value'] * (1 if later else -1)
@@ -229,6 +226,45 @@ def _checked(p, text):
     p['field'] = p.get('field') if p.get('field') in FIELDS else ''
     p['value'] = str(p.get('value') or '').strip()[:200]
     return p
+
+
+_SPAN = re.compile(r'(' + _CLOCK.pattern + r')\s*(?:부터|에서|~|∼|～|-)\s*(' + _CLOCK.pattern + r')\s*(?:까지)?')
+
+
+def _clock_reading(part):
+    """(minute of the day, sure about 오전/오후) for '오후 5시 30분', '5시반', '17:30'."""
+    evidence = _user_evidence(part)
+    if evidence['time_value']:
+        hour, minute = map(int, evidence['time_value'].split(':'))
+        return hour * 60 + minute, True
+    if evidence['ambiguous_hour']:
+        return (evidence['ambiguous_hour'] % 12) * 60 + int(_minute(part)), False
+    return None, False
+
+
+def time_span(text):
+    """'오후 3시 ~ 오후 5시 30분', '3시부터 5시 반까지', '15:00-17:30' -> ('15:00', 150); None otherwise.
+
+    A bare hour is read as the afternoon for 1~7시, and the end always comes after the start."""
+    match = _SPAN.search(text)
+    if not match:
+        return None
+    start, start_sure = _clock_reading(match[1])
+    end, end_sure = _clock_reading(match[2])
+    if start is None or end is None:
+        return None
+    if not start_sure:
+        if end_sure:
+            start = max((m for m in (start, start + 720) if m < end), default=start)
+        elif start < 8 * 60:
+            start += 720
+    for _ in range(2):  # '10시~1시' ends the next day at 01:00
+        if not end_sure and end <= start:
+            end += 720
+    minutes = end - start
+    if not 0 < minutes <= 1440 or start >= 1440:
+        return None
+    return f'{start // 60:02d}:{start % 60:02d}', minutes
 
 
 _DAY_WORDS = {'하루': 1, '이틀': 2, '사흘': 3, '나흘': 4, '닷새': 5, '일주일': 7, '한 주': 7, '한주': 7}
@@ -378,13 +414,14 @@ def _move(ctx, row, p):
     if p.get('shift_minutes'):
         start = datetime.fromisoformat(f'{new_date}T{new_time}') + timedelta(minutes=p['shift_minutes'])
         new_date, new_time = start.strftime('%Y-%m-%d'), start.strftime('%H:%M')
-    if (new_date, new_time) == (row['work_date'], row['start_time']):
+    minutes = p.get('span_minutes') or row['minutes']
+    if (new_date, new_time, minutes) == (row['work_date'], row['start_time'], row['minutes']):
         ctx.understand_draft = {'kind': 'move', 'sid': row['id'], 'date': p.get('date')}
         return _say(ctx, 'needs_information',
                     f"{_item(row)} 일정을 언제로 옮길까요?{_slots_text(row['work_date'], row, near=row['start_time'])}"
                     ' 예: 내일 오후 3시')
     try:
-        _stage_session_fields(ctx, row, {'work_date': new_date, 'start_time': new_time})
+        _stage_session_fields(ctx, row, {'work_date': new_date, 'start_time': new_time, 'minutes': minutes})
     except AgentError as exc:
         ctx.understand_draft = {'kind': 'move', 'sid': row['id'], 'date': new_date}
         reason = str(exc).replace('일정 충돌: ', '')
@@ -676,6 +713,14 @@ def act(p, s_map, t_map, text, ctx, *, creating=False):
         if not sessions and todos:
             sessions = _sessions_of(todos, s_map)
         evidence = _user_evidence(text)
+        if kind in ('move', 'resize') and sessions and not evidence['date_value']:
+            # The model may point at a session that already happened ('어제 14:00'); with no date said,
+            # the change is about the same TODO's sessions still ahead.
+            now = korea_now().replace(tzinfo=None)
+            begun = lambda row: datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") <= now  # noqa: E731
+            if all(begun(row) for row in sessions):
+                ids = {row['todo_id'] for row in sessions}
+                sessions = [row for row in s_map.values() if row['todo_id'] in ids and not begun(row)] or sessions
         if kind == 'delete' and evidence['date_value'] and len(sessions) > 1:
             sessions = [row for row in sessions if row['work_date'] == evidence['date_value']] or sessions
         if (kind != 'delete' and evidence['date_value'] and len(sessions) > 1 and not p['time']
@@ -711,6 +756,11 @@ def act(p, s_map, t_map, text, ctx, *, creating=False):
             except AgentError as exc:
                 return _say(ctx, 'needs_information', f'한꺼번에 옮길 수 없어요 ({exc}). 하나씩 말해 주세요.')
             return _staged(ctx)
+        if len(sessions) > 1 and not evidence['date_value']:
+            # A change is about what is still ahead: '어제 14:00' is not offered unless a date names it.
+            now = korea_now().replace(tzinfo=None)
+            ahead = [row for row in sessions if datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") > now]
+            sessions = ahead or sessions
         if len(sessions) > 1:
             today = korea_now().date().isoformat()
             soon = [row for row in sessions if row['work_date'] == today] or sessions
@@ -812,6 +862,11 @@ def continue_draft(text, ctx):
             return None
         ctx.messages.append({'role': 'user', 'content': text})
         return _resize(ctx, row, {'minutes': evidence['minutes_value']})
+    span = time_span(text)
+    if span:
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _move(ctx, row, {'date': evidence['date_value'] or draft.get('date') or '', 'time': span[0],
+                                'span_minutes': span[1]})
     clock = evidence['time_value']
     if not clock and evidence['ambiguous_hour']:
         hour = evidence['ambiguous_hour']

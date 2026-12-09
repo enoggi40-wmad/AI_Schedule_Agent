@@ -131,13 +131,14 @@ def generated_cases():
                         valid_value(value, "session", 41, changes, response),
                         approve(update_rule("session", 41, changes))))
 
-    for field, label, old, value, expected in (
-        ("work_date", "날짜", DAY, "내일", TOMORROW),
-        ("location", "장소", "A101", "공학관 202호", "공학관 202호"),
+    for field, label, old, value, expected, shown in (
+        # The proposal names the day in words ('내일 13:00'), not as 2026-11-25.
+        ("work_date", "날짜", DAY, "내일", TOMORROW, "내일 13:00"),
+        ("location", "장소", "A101", "공학관 202호", "공학관 202호", "공학관 202호"),
     ):
         yield Case(f"session_{field}", "update",
                    (session_open("회차 ID:41 수정"), select_field(label, field, old),
-                    valid_value(value, "session", 41, {field: expected}, (expected,)),
+                    valid_value(value, "session", 41, {field: expected}, (shown,)),
                     approve(update_rule("session", 41, {field: expected}))))
 
     for field, label, old, value, expected in (

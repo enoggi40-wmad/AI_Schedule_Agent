@@ -81,6 +81,36 @@ def _creation_detail_columns(args):
             '복잡한 TODO' if items else '단순한 TODO')
 
 
+def _day_word(value):
+    """'오늘', '내일', '어제', '모레' or '12월 11일(금)'."""
+    gap = (date.fromisoformat(value) - korea_now().date()).days
+    return {-1: '어제', 0: '오늘', 1: '내일', 2: '모레'}.get(gap) or day_text(value)
+
+
+def length_text(minutes):
+    """150 -> '2시간 30분', 120 -> '2시간', 45 -> '45분'."""
+    hours, rest = divmod(int(minutes), 60)
+    return ' '.join(part for part in (f'{hours}시간' if hours else '', f'{rest}분' if rest else '') if part) or '0분'
+
+
+def _final_consonant(word):
+    code = ord(str(word or ' ').rstrip()[-1:] or ' ') - 0xAC00
+    return code % 28 if 0 <= code < 11172 else 0
+
+
+def _object_particle(word):
+    return '을' if _final_consonant(word) else '를'
+
+
+def _ro(word):
+    """으로/로 after the last syllable; ')' looks at the word inside."""
+    inner = str(word).rstrip(')').rstrip()
+    if inner[-1:].isdigit():  # '17:30' is read 삼십: 0 3 6 take 으로
+        return '으로' if inner[-1] in '036' else '로'
+    last = _final_consonant(inner)
+    return '으로' if last and last != 8 else '로'  # 8 = ㄹ takes 로
+
+
 def _change_summary(action, args, rows=None):
     if action == 'delete_sessions_by_ids':
         preview = ', '.join(f"{r['work_date']} {r['start_time']} {r['title']} (회차 {r['id']})" for r in rows)
@@ -104,23 +134,42 @@ def _change_summary(action, args, rows=None):
         return (f"TODO {args['todo_id']}번의 수행 회차 {len(args['session_ids'])}개를 "
                 f"{args['start_date']}~{args['end_date']} 기간에 매일 {args['time']}로 변경")
     if action == 'reschedule_session':
+        # "‘데이터 베이스 공부’를 오늘 20:15~22:15에서 오늘 15:00~17:30(2시간 30분)으로 바꿀까요?"
         old = _session(args['session_id'])
         new = {'work_date': args['date'], 'start_time': args['time'], 'minutes': args['minutes']}
-        before = f"{old['work_date']} {format_session_interval(old)} ({old['minutes']}분)"
-        after = f"{new['work_date']} {format_session_interval(new)} ({new['minutes']}분)"
-        location = (f" / 장소 {old['location'] or '미정'} → {args['location'] or '미정'}"
-                    if 'location' in args else '')
-        lock = (' / 고정 여부 → ' + ('고정' if args['fixed'] else '유동')) if 'fixed' in args else ''
-        return f"'{old['title']}' 회차 {old['id']}번: {before.replace('~', '–')} → {after.replace('~', '–')}{location}{lock}"
-    if action == 'create_recurring_sessions':
-        return (f"기존 TODO {args['todo_id']}번에 수행 회차 추가: "
-                f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
-                f"회당 {args['minutes']}분, 총 {len(args['dates'])}회")
-    if action == 'create_recurring_todo':
-        return (f"반복 TODO 등록: {args['title']} ({args['domain']}), "
-                f"{args['start_date']}~{args['end_date']} 매일 {args['time']}, "
-                f"회당 {args['minutes']}분, 총 {len(args['dates'])}회"
-                + (f" / 장소 {args['location']}" if args.get('location') else '')
+        # '–', not '~': two '~' in one line are drawn as a strikethrough by the chat's markdown.
+        before = f"{_day_word(old['work_date'])} {format_session_interval(old).replace('~', '–')}"
+        after = (f"{_day_word(new['work_date'])} {format_session_interval(new).replace('~', '–')}"
+                 f"({length_text(new['minutes'])})")
+        moved = (args['date'], args['time']) != (old['work_date'], old['start_time'])
+        if moved:
+            lines = [f"‘{old['title']}’{_object_particle(old['title'])} {before}에서 {after}{_ro(after)} 바꿀까요?"]
+        elif args['minutes'] != old['minutes']:
+            verb = '늘릴까요' if args['minutes'] > old['minutes'] else '줄일까요'
+            lines = [f"‘{old['title']}’ {before} 일정을 {old['minutes']}분에서 {args['minutes']}분으로 {verb}? "
+                     f"바뀐 시간: {format_session_interval(new).replace('~', '–')}"]
+        else:
+            lines = [f"‘{old['title']}’ {before} 일정을 바꿀까요?"]
+        if 'location' in args:
+            lines.append(f"장소: {old['location'] or '미정'} → {args['location'] or '미정'}")
+        if 'fixed' in args:
+            lines.append('고정 여부: ' + ('고정' if args['fixed'] else '유동'))
+        return '\n\n'.join(lines)
+    if action in ('create_recurring_sessions', 'create_recurring_todo'):
+        # '12월 17일(목)부터 12월 18일(금)까지 매일 13:00–23:00(10시간)': no ISO dates, no two '~'
+        # on one line (the chat draws them as a strikethrough).
+        first = {'work_date': args['start_date'], 'start_time': args['time'], 'minutes': args['minutes']}
+        days = (day_text(args['start_date']) if args['start_date'] == args['end_date']
+                else f"{day_text(args['start_date'])}부터 {day_text(args['end_date'])}까지 매일")
+        when = (f"{days} {format_session_interval(first).replace('~', '–')}"
+                f"({length_text(args['minutes'])}), 총 {len(args['dates'])}번")
+        if action == 'create_recurring_sessions':
+            title = db.execute('SELECT title FROM todo WHERE id=?', (args['todo_id'],)).fetchone()[0]
+            return f"‘{title}’에 {when} 일정을 더할까요?"
+        from services.plain_text import domain_label
+        return (f"‘{args['title']}’{_object_particle(args['title'])} {when} 추가할까요?"
+                f"\n\n분류: {domain_label(args['domain'])}"
+                + (f"\n\n장소: {args['location']}" if args.get('location') else '')
                 + ''.join('\n\n' + line for line in creation_detail_lines(args)))
     if action == 'create_todo':
         when = ' / 시간 미정'
@@ -1054,7 +1103,12 @@ def _apply_pending(ctx, p):
             if 'fixed' in a:
                 db.execute('UPDATE work_sessions SET fixed=? WHERE id=?', (int(a['fixed']), s['id']))
             result=f"회차 {s['id']}번을 {a['date']} {a['time']}으로 변경했어."
-            if a['minutes'] != s['minutes']:
+            moved = (a['date'], a['time']) != (s['work_date'], s['start_time'])
+            if moved:
+                new = {'work_date': a['date'], 'start_time': a['time'], 'minutes': a['minutes']}
+                when = f"{_day_word(a['date'])} {format_session_interval(new)}"
+                result = f"‘{s['title']}’{_object_particle(s['title'])} {when}{_ro(when)} 바꿨어요."
+            elif a['minutes'] != s['minutes']:
                 result = f"'{s['title']}' 회차의 소요 시간을 {a['minutes']}분으로 수정했어."
             elif 'location' in a:
                 result = f"'{s['title']}' 회차의 장소를 {location or '미정'}으로 수정했어."
@@ -1101,7 +1155,8 @@ def _apply_pending(ctx, p):
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,0)',
                            (todo['id'],day,a['time'],a['minutes'],a['location']))
             ctx.last_todo_id=todo['id']
-            result=f"'{todo['title']}'에 {len(days)}개 수행 회차를 등록했어. 캘린더 탭에서 확인해 줘."
+            result=(f"‘{todo['title']}’에 {day_text(days[0])}부터 {day_text(days[-1])}까지 "
+                    f"매일 {a['time']} 일정을 {len(days)}번 더했어요. 캘린더 탭에서 확인할 수 있어요.")
         elif action == 'edit_daily_range':
             apply_range(_todo(a['todo_id']), a)
             result = f"반복 기간을 {day_text(a['start'])} ~ {day_text(a['end'])}로 바꿨어요."
@@ -1120,7 +1175,8 @@ def _apply_pending(ctx, p):
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
                            (todo_id,day,a['time'],a['minutes'],a['location'],0))
             ctx.last_todo_id=todo_id
-            result=f"{a['title']}을(를) {a['start_date']}~{a['end_date']} 매일 {a['time']}에 총 {len(days)}회 등록했어. 캘린더 탭에서 확인할 수 있어."
+            result=(f"‘{a['title']}’{_object_particle(a['title'])} {day_text(days[0])}부터 {day_text(days[-1])}까지 "
+                    f"매일 {a['time']}에 총 {len(days)}번 등록했어요. 캘린더 탭에서 확인할 수 있어요.")
         elif action=='create_todo':
             move = p.get('conflict_move')
             if move:
