@@ -470,7 +470,7 @@ def feature_cases(layouts, day, next_day):
     yield run("same_title_explicit_todo", ["TODO ID:4 삭제해줘"], pending("delete_todo", todo_id=4),
               layouts["duplicate"], approval={"kind": "delete", "todo_id": 4})
     yield run("registration_missing_time", [f"{next_day}에 프로젝트 설계 30분 일정 추가해줘"],
-              visible(["시작"]), layouts["empty"])
+              visible(["언제가 좋을까요"]), layouts["empty"])  # A단계: free slots instead of '몇 시에 시작할까?'
     yield run("invalid_date", ["2026-02-30 일정 보여줘"], no_pending)
     yield run("invalid_time", [f"{day} 25:30에 독서 30분 일정 추가해줘"], no_pending)
     yield run("incorrect_tool_for_read", [("오늘 회의 일정은 몇 개 있어?",

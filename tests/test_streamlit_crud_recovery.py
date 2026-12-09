@@ -78,7 +78,8 @@ async def verify_recovery(port, database, report):
                             assert "잘못된 날짜" in await send(failed_create)
                             await send(request)
                         response = await send(request)
-                        assert all(field in response for field in ("날짜", "시작 시각", "소요 시간")), response
+                        # A단계: free slots are offered instead of asking for date, time and length.
+                        assert "언제가 좋을까요" in response and "1시간 기준" in response, response
                         assert "변경 제안" not in await send("응")
                         assert snapshot(database) == before, "Old approval changed the DB"
                         day = (next_day + timedelta(days=index)).isoformat()

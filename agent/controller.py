@@ -60,7 +60,8 @@ def _priorities_asked(text):
     day = _user_evidence(text)['date_value']
     return not day or day == korea_now().date().isoformat()
 from agent.todo_details import _REQUESTS as _DETAIL_REQUESTS, detail_turn, form_turn, _find_target
-from agent.actions import creation_detail_lines
+from agent.actions import creation_detail_lines, pick_suggested, stage_selected_session, suggest_for_draft
+from agent import time_suggest as _time_suggest
 from services.todo_details import extract_details
 def _str(description):
     return {'type':'string','description':description}
@@ -2022,11 +2023,101 @@ def _creation_conflict_turn(text, ctx, state):
 _CREATE_ACTIONS = ('create_todo', 'create_recurring_todo')
 
 
+def _named_todo(text):
+    """The active TODO whose title is written in the sentence (longest title wins, spaces ignored)."""
+    squeezed = re.sub(r'\s+', '', text)
+    rows = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료'").fetchall()
+    named = [r for r in rows if r['title'] and re.sub(r'\s+', '', r['title']) in squeezed]
+    return max(named, key=lambda r: len(r['title'])) if named else None
+
+
+def _slot_answer(ctx, text, result):
+    if result is not None:
+        ctx.messages.append({'role': 'assistant', 'content': result.get('question') or result.get('message')
+                             or result.get('summary') or ''})
+    return result
+
+
+def _todo_slots(ctx, todo, *, mode=None):
+    """Suggestions for one more session of an existing TODO ('졸업작품 언제 하면 좋을까?')."""
+    old = ctx.slot_draft or {}
+    last = db.execute('SELECT minutes FROM work_sessions WHERE todo_id=? ORDER BY work_date DESC, start_time DESC LIMIT 1',
+                      (todo['id'],)).fetchone()
+    minutes = (last and last['minutes']) or todo['minutes'] or _time_suggest.DEFAULT_MINUTES
+    meal = _time_suggest.meal_of(todo['title'])
+    slots = _time_suggest.find_slots(minutes, deadline=todo['deadline'] or '', deadline_time=todo['deadline_time'] or '',
+                                     meal=meal, mode=mode, shown=old.get('slots', ()) if mode else (),
+                                     location=todo['location'] or '', todo_id=todo['id'])
+    ctx.slot_draft = {'todo_id': todo['id'], 'slots': slots, 'meal': meal}
+    message = f"‘{todo['title']}’ " + _time_suggest.question(slots, minutes_given=True, meal=meal)
+    return _reply(ctx, 'needs_information', message)
+
+
+def _slot_turn(text, ctx):
+    """A6: suggest free times instead of asking for them, and take a pick, '더 늦게', '주말로', ...
+
+    Returns None when the sentence is not about choosing a time."""
+    draft = ctx.draft if (ctx.draft and ctx.draft.get('intent') == 'create_todo' and not ctx.pending
+                          and not ctx.draft.get('conflict')) else None
+    if draft:
+        fields = draft['fields']
+        shown = (fields.get('suggest') or {}).get('slots') or []
+        slot = _time_suggest.picked(text, shown) if shown else None
+        mode = _time_suggest.follow_mode(text) if shown else None
+        ask = _time_suggest.asks_when(text) and fields.get('title')
+        if not (slot or mode or ask):
+            return None
+        ctx.last_user_text = text
+        ctx.messages.append({'role': 'user', 'content': text})
+        try:
+            if slot:
+                return _slot_answer(ctx, text, pick_suggested(ctx, slot))
+            day = '' if mode in ('weekend', 'other_day') else (fields.get('suggest') or {}).get('day') or fields.get('date') or ''
+            return _slot_answer(ctx, text, suggest_for_draft(ctx, fields, day=day, mode=mode))
+        except (AgentError, ValueError, TypeError) as exc:
+            return _reply(ctx, 'error', str(exc))
+    held = ctx.slot_draft
+    if held and not ctx.pending and text.lower().strip().rstrip('.!') in NO_WORDS:
+        ctx.slot_draft = None
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _reply(ctx, 'cancelled', '알겠어요. 시간은 잡지 않았어요.')
+    if held and not ctx.pending:
+        slot = _time_suggest.picked(text, held['slots'])
+        mode = _time_suggest.follow_mode(text)
+        try:
+            todo = _todo(held['todo_id']) if (slot or mode) else None
+        except AgentError:
+            todo = None
+        if todo:
+            ctx.last_user_text = text
+            ctx.messages.append({'role': 'user', 'content': text})
+            try:
+                if slot:
+                    ctx.slot_draft = None
+                    return stage_selected_session(dict(todo), slot['date'], slot['time'], slot['minutes'],
+                                                  todo['location'] or '', False, ctx)
+                return _todo_slots(ctx, todo, mode=mode)
+            except (AgentError, ValueError, TypeError) as exc:
+                return _reply(ctx, 'error', str(exc))
+        ctx.slot_draft = None
+    if not ctx.pending and not active_operation(ctx) and _time_suggest.asks_when(text):
+        todo = _named_todo(text)
+        if todo and not re.search(r'옮|미뤄|삭제|지워|바꿔|수정|취소|완료', text):
+            ctx.last_user_text = text
+            ctx.messages.append({'role': 'user', 'content': text})
+            return _todo_slots(ctx, todo)
+    return None
+
+
 def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
     """One chat turn. Sub-tasks and a note written into a registration sentence
     ("... 등록해줘. 세부 할 일: 기획, 개발 / 노트: 내용") ride along with the TODO proposal."""
     text = raw.strip()
     ctx.understand_tried = False
+    if text and not registration_value:
+        suggested = _slot_turn(text, ctx)
+        if suggested is not None:
+            return suggested
     screen_day = None if registration_value else _navigation.navigation_day(text)
     if screen_day:
         # '오늘 날짜 홈으로 이동해': the screen changes, not a schedule. Open questions and proposals stay.

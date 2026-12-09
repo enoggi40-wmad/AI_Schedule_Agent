@@ -54,6 +54,7 @@ class AgentContextV26:
     creation_details: dict | None = None
     understand_draft: dict | None = None  # a question the stage-2 reader asked (agent/understand.py)
     understand_tried: bool = False
+    slot_draft: dict | None = None  # free-time suggestions for an existing TODO (agent/time_suggest.py)
 
     @property
     def delete_scope_date(self):
@@ -746,14 +747,13 @@ def _stage_create(a, ctx, *, previous_move=None):
         fields['date'] = ''
         fields['time'] = ''
     elif scheduled_request and not d and not t:
-        missing = '날짜와 시작 시각' + ('과 소요 시간' if not fields.get('minutes') else '')
-        return _need_info(ctx, 'create_todo', fields, f'{missing}을 알려줘.')
+        # A6: no date or time → code suggests free slots instead of asking for them.
+        return suggest_for_draft(ctx, fields)
     elif d and not t:
+        if not fields.get('ambiguous_hour'):
+            return suggest_for_draft(ctx, fields, day=d)
         duration_question = ' 소요 시간도 알려줘. 예: 30분' if not fields.get('minutes') else ''
-        if fields.get('ambiguous_hour'):
-            question = f"{fields['ambiguous_hour']}시는 오전이야, 오후야?"
-        else:
-            question = '몇 시에 시작할까?'
+        question = f"{fields['ambiguous_hour']}시는 오전이야, 오후야?"
         return _need_info(ctx, 'create_todo', fields, question + duration_question)
     elif t and not d:
         duration_question = ' 소요 시간도 알려줘. 예: 30분' if not fields.get('minutes') else ''
@@ -775,6 +775,38 @@ def _stage_create(a, ctx, *, previous_move=None):
             'date':d,'time':t,'minutes':minutes,'location':loc,
             'project':str(fields.get('project') or '')[:100], 'fixed':bool(fields.get('fixed') or False)}
     return stage_single_creation(args, ctx, previous_move=previous_move)
+
+
+def suggest_for_draft(ctx, fields, *, day='', mode=None):
+    """Free slots for the TODO being registered, shown as numbered lines and buttons."""
+    from agent import time_suggest
+    old = fields.get('suggest') or {}
+    if mode in ('weekend', 'other_day'):
+        day = ''
+    elif mode:
+        day = old.get('day', '')
+    meal = old.get('meal') or time_suggest.meal_of(fields.get('title')) or time_suggest.meal_of(ctx.last_user_text)
+    minutes = fields.get('minutes') or time_suggest.DEFAULT_MINUTES
+    deadline = _date(fields.get('deadline'), required=False)
+    slots = time_suggest.find_slots(
+        minutes, deadline=deadline, deadline_time=_time(fields.get('deadline_time'), required=False) or '',
+        day=day, meal=meal, mode=mode, shown=old.get('slots', ()) if mode else (),
+        location=str(fields.get('location') or ''))
+    fields = dict(fields)
+    if not day:
+        fields.pop('date', None)
+    fields['suggest'] = {'slots': slots, 'day': day, 'meal': meal}
+    return _need_info(ctx, 'create_todo', fields, time_suggest.question(
+        slots, minutes_given=bool(fields.get('minutes')), meal=meal, day=day))
+
+
+def pick_suggested(ctx, slot):
+    """A suggested slot was chosen: fill the draft and continue the usual registration."""
+    fields = dict(ctx.draft['fields'])
+    fields.pop('suggest', None)
+    fields.update(date=slot['date'], time=slot['time'], minutes=fields.get('minutes') or slot['minutes'])
+    ctx.draft = {'intent': 'create_todo', 'fields': fields}
+    return _stage_create(fields, ctx)
 
 
 def stage_single_creation(args, ctx, *, move=None, previous_move=None):

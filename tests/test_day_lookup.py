@@ -78,7 +78,8 @@ def main():
             result = controller.agent_turn_v26(weekday_text, ctx)
             assert result['status'] == 'answered', result
             answer = result['message']
-            assert answer.startswith(label) and '일정이에요' in answer, answer
+            # '내일 12월 10일(목) 일정이에요.' when Thursday is tomorrow.
+            assert f'{label} 일정이에요.' in answer.splitlines()[0], answer
             assert '1. 14:00~15:00 교수님 면담 (60분) · 연구실' in answer, answer
             assert '2. 22:15~01:15(T) 데이터베이스 공부 (180분)' in answer, answer
             assert '끝낸 일정: 07:00~07:30 운동 (30분)' in answer, answer

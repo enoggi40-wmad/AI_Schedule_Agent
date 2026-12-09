@@ -122,6 +122,7 @@ def clear_work(ctx):
     ctx.delete_target_draft = None
     ctx.approval_reconfirm = False
     ctx.understand_draft = None
+    ctx.slot_draft = None
 
 
 def tool_matches_intent(name, intent):

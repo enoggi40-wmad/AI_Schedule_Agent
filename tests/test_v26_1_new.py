@@ -66,7 +66,7 @@ check(r['status']=='needs_information' and ctx4.repeat_draft is not None and a.d
 # model no-tool reasoning suppression
 ctx5=a.AgentContextV26()
 r=turn('운동일정 추가할거야',ctx5)
-check(r['status']=='needs_information' and '날짜' in r['question'],'no-tool schedule creation fallback')
+check(r['status']=='needs_information' and '언제가 좋을까요' in r['question'],'no-tool schedule creation fallback (A단계: free slots)')
 check('Okay' not in r['question'],'raw model thinking not leaked')
 # no-tool read response also suppressed
 ctx6=a.AgentContextV26()

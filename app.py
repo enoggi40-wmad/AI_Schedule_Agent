@@ -225,7 +225,35 @@ def chat_edit_select(label, choices, token, *, placeholder):
     st.selectbox(label, list(choices), index=None, placeholder=placeholder, key=key, on_change=select)
 
 
+def slot_buttons(ctx):
+    """A6: one button per suggested free time, plus '다른 날 보기' and '취소'. True when shown."""
+    draft = ctx.draft or {}
+    source = (draft.get('fields') or {}).get('suggest') if draft.get('intent') == 'create_todo' else None
+    if draft.get('conflict'):
+        source = None
+    source = source or ctx.slot_draft
+    if ctx.pending or not source or not source.get('slots'):
+        return False
+    view = ('slots', tuple(slot['label'] for slot in source['slots']))
+    widget = st.session_state.get('_chat_edit_widget')
+    if not widget or widget[0] is not source or widget[1] != view:
+        widget = (source, view, uuid4().hex)
+        st.session_state['_chat_edit_widget'] = widget
+    token = widget[2]
+    for number, slot in enumerate(source['slots']):
+        st.button(slot['label'], key=f'slot_{token}_{number}', use_container_width=True,
+                  on_click=queue_edit_answer, args=(token, slot['label']))
+    other, cancel = st.columns(2)
+    other.button('다른 날 보기', key=f'slot_{token}_other', use_container_width=True,
+                 on_click=queue_edit_answer, args=(token, '다른 날'))
+    cancel.button('취소', key=f'slot_{token}_cancel', use_container_width=True,
+                  on_click=queue_edit_answer, args=(token, '취소'))
+    return True
+
+
 def chat_edit_controls(ctx):
+    if slot_buttons(ctx):
+        return
     conflict = (ctx.draft or {}).get('conflict')
     draft = conflict or ctx.field_edit_draft
     if not draft or (not conflict and draft['kind'] != 'todo') or ctx.pending:

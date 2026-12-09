@@ -126,7 +126,7 @@ def main():
         ("E27", "answered", ("10:00",), ("등록",)),
         ("E31", "answered", ("졸업작품 제작",), ("운동", "데이터베이스 과제", "21:00")),
         ("E36", "answered", ("데이터베이스 과제", "10:00~11:30"), ("운동", "졸업작품 제작")),
-        ("E74", "needs_information", ("몇 시", "소요 시간"), ()),
+        ("E74", "needs_information", ("언제가 좋을까요", "1시간 기준"), ()),  # A단계: free slots, not a question
         ("E75", "needs_information", ("날짜", "회차 ID"), ("등록",)),
         ("E76", "needs_information", ("TODO ID 22", "어떤 항목", "어떤 값"), ("반영", "등록")),
         ("E95", "error", ("존재하지 않", cases["E95"]["turns"][0]["input"].split()[0]), ()),
@@ -257,7 +257,7 @@ def main():
 
     _, ctx, initial = start("E17")
     assert turn("문헌 검토 일정 추가해줘", ctx, fallback)["status"] == "needs_information"
-    assert "몇 시" in turn(next_day, ctx)["question"]
+    assert "언제가 좋을까요" in turn(next_day, ctx)["question"]  # A단계: that day's free slots
     assert "얼마나" in turn("오전 8시", ctx)["question"]
     assert "어느 분류" in turn("20분", ctx)["question"]
     assert ctx.pending is None and snapshot(db) == initial

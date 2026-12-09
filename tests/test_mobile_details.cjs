@@ -242,7 +242,7 @@ async function test() {
     session.run(97, 17, followingDay, '20:00', 60);
     const conflictBefore = snapshot();
     await send(futureDay + ' 동아리 회식 일정 추가');
-    await page.getByText(/몇 시에 시작할까/).last().waitFor();
+    await page.getByText(/언제가 좋을까요/).last().waitFor();
     await send('오후 8시');
     await page.getByText(/얼마나 할 예정이야/).last().waitFor();
     await send('2시간');

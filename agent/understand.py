@@ -18,7 +18,7 @@ from services.legacy import session_collision, session_valid
 from agent.readers import AgentError, _session, _session_query, _todo
 from agent.actions import (_clean_todo_changes, _need_info, _registration_domain, _stage, _stage_reschedule_plan,
                            _stage_scoped_sessions, _stage_session_fields, _stage_simple_todo, _stage_todo_edit,
-                           _user_evidence, stage_single_creation)
+                           _user_evidence, stage_single_creation, suggest_for_draft)
 from agent.turn_state import clear_work
 from database.connection import DOMAINS
 from services.plain_text import DOMAIN_LABELS, domain_label
@@ -445,8 +445,13 @@ def _create(ctx, p, text):
                 'location': '', 'project': '', 'fixed': False}
         stage_single_creation(args, ctx)
         return _staged(ctx) if ctx.pending else None
-    if not day and not clock:
-        return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} 언제 할까요? 예: 내일 오후 3시에 1시간")
+    if not clock and not (day and _user_evidence(text)['ambiguous_hour']):
+        # A6: no time yet → code suggests free slots (on the named day, if any) instead of asking.
+        if p['deadline']:
+            fields['deadline'] = p['deadline']
+        result = suggest_for_draft(ctx, fields, day=day or '')
+        ctx.messages.append({'role': 'assistant', 'content': result['question']})
+        return result
     if not day:
         return _ask_create(ctx, fields, f"‘{title}’{_eun(title)} 어느 날 할까요?")
     if not clock:
