@@ -21,8 +21,7 @@ from agent.navigation import read_day, screen_title, with_ro
 from services.priorities import empty_message, top_three
 from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
-from agent.daily_range import is_daily
-from todo_list_schedule_ui import basic_fields, iso_value, schedule_form
+from todo_list_schedule_ui import basic_fields, iso_value
 from services import speech
 
 st.set_page_config(page_title='AI Personal Schedule Agent', page_icon='📅', layout='wide')
@@ -256,7 +255,7 @@ def chat_edit_controls(ctx):
         return
     conflict = (ctx.draft or {}).get('conflict')
     draft = conflict or ctx.field_edit_draft
-    if not draft or (not conflict and draft['kind'] != 'todo') or ctx.pending:
+    if not draft or ctx.pending:
         st.session_state.pop('_chat_edit_widget', None)
         return
     stage = draft['stage']
@@ -282,18 +281,31 @@ def chat_edit_controls(ctx):
             button(f"‘{original['title']}’ {original['work_date']} 일정만 옮기기", MOVE_EXISTING)
         button('취소', '취소')
         return
+    if draft['kind'] == 'session':
+        if stage == 'target' and draft['candidates']:
+            for number, label in enumerate(draft['target_labels'], 1):
+                button(label, f'{number}번')
+        elif stage == 'field':
+            for field in SUPPORTED['session']:
+                label = FIELDS[field][0]
+                button(label, label)
+        if stage != 'target' or draft['candidates']:
+            return
     if stage == 'scope':
         button('날짜에서 선택', '날짜에서 선택')
         button('전체 할 일에서 선택', '전체 TODO에서 선택')
         return
-    if ('filter_day' in draft and stage in {'date', 'target'}) or (stage == 'value' and draft['field'] == 'deadline'):
+    find_session = draft['kind'] == 'session' and stage == 'target'
+    if (find_session or 'filter_day' in draft and stage in {'date', 'target'}
+            or stage == 'value' and draft['field'] == 'deadline'):
         finding = stage != 'value'
-        initial = draft.get('filter_day') if finding else draft['old_value']
+        initial = (draft.get('session_day') or draft.get('filter_day')) if finding else draft['old_value']
         day_key = 'edit_day_' + token
         def submit_day():
             queue_edit_answer(token, st.session_state[day_key].isoformat())
         with st.form('edit_date_form_' + token):
-            st.date_input('할 일을 찾을 날짜' if finding else '새 마감일',
+            day_label = '일정을 찾을 날짜' if find_session else '할 일을 찾을 날짜'
+            st.date_input(day_label if finding else '새 마감일',
                           date.fromisoformat(initial) if initial else agent.korea_now().date(), key=day_key)
             st.form_submit_button('이 날짜로 찾기' if finding else '변경 제안 보기', on_click=submit_day)
     if stage == 'target' and draft['candidates']:
@@ -343,13 +355,6 @@ def todo_details_html(todo):
     return ''.join(parts)
 
 
-def detail_summary(todo):
-    try:
-        return progress_label(checklist(todo))
-    except ValueError:
-        return '세부 할 일 확인 필요'
-
-
 def quest_card(todo, sessions, *, date_label=None):
     domain = todo['domain'] or ''
     parts = [f'<article class="quest-card {domain_class(domain)}">']
@@ -359,7 +364,8 @@ def quest_card(todo, sessions, *, date_label=None):
     if date_label:
         parts.append(f'<p class="quest-dates">{html.escape(date_label)}</p>')
     for session in sessions:
-        kind = {'CORE': '중요 · ', 'SUB': '보통 · ', '완료': '완료 · '}.get(session['quest_type'], '')
+        quest_type = session['quest_type'] if 'quest_type' in session.keys() else ''
+        kind = {'CORE': '중요 · ', 'SUB': '보통 · ', '완료': '완료 · '}.get(quest_type, '')
         meta = f"{kind}{session['minutes']}분" + (f" · {session['location']}" if session['location'] else '')
         interval = html.escape(format_session_interval(session)).replace('(T)', '<abbr title="다음 날">(T)</abbr>')
         parts.append(f'<div class="sched-row"><span class="sched-time">{interval}</span>'
@@ -382,11 +388,6 @@ def add_numbered_row(key):
         st.session_state[key + '_count'] = count + 1
 
 
-def _reset_todo_form(todo_id):
-    for key in [k for k in st.session_state if k.startswith(f'todo_{todo_id}_')]:
-        del st.session_state[key]
-
-
 def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
     tid = snapshot['id']
     try:
@@ -395,7 +396,10 @@ def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
         items = None
         st.warning(f'{exc} 세부 할 일은 여기서 수정할 수 없어.')
     with st.form(f'todo_{tid}_form'):
-        info, extra = st.tabs(['기본 정보', '추가 속성']) if list_fields else (st.container(), None)
+        if list_fields:
+            info, details, extra = st.tabs(['기본 정보', '세부 할 일·노트', '추가 속성'])
+        else:
+            info = details = st.container()
         title = info.text_input('제목', snapshot['title'] or '', key=f'todo_{tid}_title')
         left, right = info.columns(2)
         domains = list(agent.DOMAINS)
@@ -417,7 +421,7 @@ def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
                                 help='세부 할 일이 있으면 세부 할 일 상태로 계산돼.')
         edited = None
         if items is not None:
-            edited = info.data_editor(
+            edited = details.data_editor(
                 # Explicit columns: an empty list would give an editor without columns, so no row could be added.
                 pd.DataFrame([(item['title'], item['progress']) for item in items],
                              columns=['세부 할 일', '상태'], dtype='object'),
@@ -425,14 +429,11 @@ def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
                 column_config={'세부 할 일': st.column_config.TextColumn(required=True),
                                '상태': st.column_config.SelectboxColumn(options=list(agent.STATES), required=True,
                                                                        default='미진행')})
-            info.caption('새 세부 할 일: 칸에 하나씩 적고 추가를 누르면 다음 칸이 생겨.')
-            added = numbered_rows(f'todo_{tid}_new', info)
-            more = info.form_submit_button('추가', key=f'todo_{tid}_more')
-        notes = info.text_area('노트', snapshot['notes'] or '', key=f'todo_{tid}_notes')
-        # The callback runs before the next script run, so the panel knows a save is coming in.
-        saved = st.form_submit_button(submit_label, type='primary', on_click=st.session_state.__setitem__,
-                                      args=(f'todo_{tid}_saving', True))
-    st.session_state.pop(f'todo_{tid}_saving', None)
+            details.caption('새 세부 할 일: 칸에 하나씩 적고 추가를 누르면 다음 칸이 생겨.')
+            added = numbered_rows(f'todo_{tid}_new', details)
+            more = details.form_submit_button('추가', key=f'todo_{tid}_more')
+        notes = details.text_area('노트', snapshot['notes'] or '', key=f'todo_{tid}_notes')
+        saved = st.form_submit_button(submit_label, type='primary')
     if items is not None and more and not saved:
         add_numbered_row(f'todo_{tid}_new')
         st.rerun()
@@ -446,73 +447,6 @@ def todo_edit_fields(snapshot, submit_label='저장', *, list_fields=False):
             new_items += [{'title': part.strip(), 'progress': '미진행'} for part in added if part.strip()]
         return todo_editor.prepare_edit(snapshot, fields, items=new_items, notes=notes)
     return None
-
-
-def todo_edit_panel(todo):
-    """Edit/delete form for one TODO. Writes go through agent.todo_editor."""
-    tid = todo['id']
-    # The row as first shown is the baseline: a change made elsewhere since then is rejected.
-    # When the row changed (for example by a chat approval) and this run is not a save or a review,
-    # start the form again from the saved row instead of showing old values.
-    stored = st.session_state.get(f'todo_{tid}_snapshot')
-    busy = any(st.session_state.get(f'todo_{tid}_{name}') for name in ('delete', 'edit_review', 'saving', 'more'))
-    if stored is not None and stored != dict(todo) and not busy:
-        _reset_todo_form(tid)
-    snapshot = st.session_state.setdefault(f'todo_{tid}_snapshot', dict(todo))
-    deleting = st.session_state.get(f'todo_{tid}_delete')
-    proposal = deleting or st.session_state.get(f'todo_{tid}_edit_review')
-    if proposal:
-        label, key = ('삭제', 'delete') if deleting else ('승인', 'edit')
-        changes = proposal.pending['args'].get('changes', {})
-        heading = {'delete_todo': '삭제 확인', 'edit_daily_range': '반복 기간 변경 제안',
-                   'create_session': '첫 일정 추가 제안', 'reschedule_session': '수행 일정 변경 제안'}.get(
-                       proposal.pending['action'], '마감일 변경 제안' if {'deadline', 'deadline_time'} & changes.keys()
-                       else '할 일 변경 제안')
-        st.warning(f'**{heading}**\n\n' + plain(proposal.pending['summary']))
-        yes, no = st.columns(2)
-        if yes.button(label, key=f'todo_{tid}_{key}_yes', type='primary'):
-            try:
-                result = todo_editor.confirm(proposal)
-                st.session_state['_todo_flash'] = ('success', result['message'])
-            except agent.AgentError as exc:
-                st.session_state['_todo_flash'] = ('error', str(exc))
-            _reset_todo_form(tid)
-            st.rerun()
-        if no.button('취소', key=f'todo_{tid}_{key}_no'):
-            _reset_todo_form(tid)
-            st.rerun()
-        return
-    try:
-        modes = ['할 일 정보']
-        if snapshot['progress'] != '완료':
-            modes.append('수행 일정')
-            if is_daily(snapshot):
-                modes.append('반복 기간')
-        mode = st.radio('편집할 항목', modes, horizontal=True, key=f'todo_{tid}_section') if len(modes) > 1 else modes[0]
-        proposal = todo_edit_fields(snapshot, list_fields=True) if mode == '할 일 정보' else schedule_form(snapshot, mode)
-        if proposal:
-            changes = proposal.pending['args'].get('changes', {})
-            if (proposal.pending['action'] != 'update_todo_details' or changes.keys() &
-                    {'deadline', 'deadline_time', 'fixed', 'minutes', 'daily_minutes', 'location', 'start_time', 'project', 'content'}):
-                st.session_state[f'todo_{tid}_edit_review'] = proposal
-                st.rerun()
-            result = todo_editor.confirm(proposal)
-            st.session_state['_todo_flash'] = ('success', result['message'])
-            _reset_todo_form(tid)
-            st.rerun()
-    except agent.AgentError as exc:
-        if '바뀌었어' in str(exc):
-            _reset_todo_form(tid)
-            st.session_state['_todo_flash'] = ('error', str(exc))
-            st.rerun()
-        st.error(str(exc))
-    if st.button('이 할 일 삭제', key=f'todo_{tid}_delete_ask'):
-        try:
-            st.session_state[f'todo_{tid}_delete'] = todo_editor.propose_delete(snapshot)
-        except agent.AgentError as exc:
-            _reset_todo_form(tid)
-            st.session_state['_todo_flash'] = ('error', str(exc))
-        st.rerun()
 
 
 def _records(edited):
@@ -699,31 +633,6 @@ def voice_input(box):
         clear.button('지우기', key='voice_clear', on_click=_voice_clear, use_container_width=True)
 
 
-def todo_periods():
-    """First and last session day of every TODO: {todo_id: (first, last)}."""
-    return {row[0]: (row[1], row[2]) for row in agent.db.execute(
-        'SELECT todo_id, MIN(work_date), MAX(work_date) FROM work_sessions GROUP BY todo_id')}
-
-
-def _short_day(value):
-    try:
-        day = date.fromisoformat(value)
-    except (TypeError, ValueError):
-        return ''
-    year = '' if day.year == agent.korea_now().year else f'{day.year}년 '
-    return f'{year}{day.month}월 {day.day}일'
-
-
-def period_label(todo, span):
-    """'12월 1일 ~ 12월 13일': from the start day (or first session) to the last session (or deadline)."""
-    first, last = span or ('', '')
-    start = _short_day(todo['schedule_date'] or first)
-    end = _short_day(last or todo['deadline'])
-    if start and end:
-        return start if start == end else f'{start} ~ {end}'
-    return start or (f'~ {end}' if end else '미정')
-
-
 def chat_history():
     log = st.session_state.chat_log
     older, recent = log[:-CHAT_RECENT], log[-CHAT_RECENT:]
@@ -815,7 +724,8 @@ if page == TODAY:
                                     + (result.get('summary') or result.get('pending') or '')
                                     + '\n\n' + instruction)
                     else:
-                        response = result.get('question') or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.'
+                        response = (result.get('button_prompt') or result.get('question')
+                                    or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.')
                     response = plain(response)  # no internal ID numbers or jargon on screen
                     looked = read_day(user_text) if result and result.get('status') == 'answered' else None
                     shown_day = st.session_state.get('quest_date') or agent.korea_now().date()
@@ -870,30 +780,8 @@ if page == TODAY:
         chat_edit_controls(st.session_state.agent_ctx)
 
 elif page == CALENDAR:
-    render_calendar(todo_details_html, todo_edit_fields)
+    render_calendar(quest_card, todo_edit_fields)
 
 else:
-    page_header('할 일 목록', '할 일 세부사항 확인과 수정')
-    flash = st.session_state.pop('_todo_flash', None)
-    if flash:
-        getattr(st, flash[0])(plain(flash[1]))  # no IDs, '공부' not 'Class Study'
-    with agent.DB_LOCK:
-        rows=agent.active_todos()
-        spans = todo_periods()
-    if not rows:
-        st.info('등록된 할 일이 없어요. 오늘 화면에서 AI에게 말해서 추가해 보세요.')
-    else:
-        names = display_titles(rows)
-        st.dataframe([{'제목':names[r['id']],'분야':domain_label(r['domain']),
-                       '기간':period_label(r, spans.get(r['id'])),
-                       '마감':r['deadline'],'진행 상태':r['progress'],
-                       '세부 할 일':detail_summary(r)} for r in rows],
-                     hide_index=True,use_container_width=True)
-        st.markdown('##### 할 일 수정')
-        for r in rows:
-            reviewing = bool(st.session_state.get(f"todo_{r['id']}_edit_review"))
-            with st.expander(f"{names[r['id']]} · {detail_summary(r)}", expanded=reviewing):
-                st.markdown(f'<div class="quest-card">{todo_details_html(r)}</div>',
-                            unsafe_allow_html=True)
-                todo_edit_panel(r)
-    st.caption('새 할 일은 오늘 화면 아래 입력창에서 등록해. 수정·삭제는 각 할 일을 펼쳐서 할 수 있어.')
+    from todo_list_ui import render_todo_list
+    render_todo_list(todo_edit_fields, todo_details_html)

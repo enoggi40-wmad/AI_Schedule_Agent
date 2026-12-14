@@ -133,7 +133,9 @@ def propose_session_delete(todo_snapshot, session_snapshot):
             raise AgentError('화면을 연 뒤 일정이 바뀌었어. 다시 선택해 줘.')
         ctx = AgentContextV26(ui_mode='streamlit')
         ctx.last_user_text = f"{row['work_date']} {row['title']} 일정 삭제"
-        _stage_scoped_sessions({'start': row['work_date'], 'end': row['work_date'], 'ids': [row['id']]}, ctx)
+        _stage_scoped_sessions({'start': row['work_date'], 'end': row['work_date'], 'ids': [row['id']],
+                                'todo_id': todo_snapshot['id']}, ctx, expected_ids=[row['id']])
+        ctx.pending['snapshots']['todo'] = dict(todo_snapshot)
         return ctx
 
 
@@ -168,7 +170,7 @@ def schedule_rows(tid):
         return [dict(row) for row in session_rows(tid)]
 
 
-def prepare_schedule(snapshot, original, day, clock, minutes, location, fixed):
+def prepare_schedule(snapshot, original, day, clock, minutes, location, fixed, *, add_to=None):
     with DB_LOCK:
         todo = _current(snapshot)
         if todo['progress'] == '완료':
@@ -179,11 +181,13 @@ def prepare_schedule(snapshot, original, day, clock, minutes, location, fixed):
             raise AgentError('장소(최대 100자)와 고정 여부를 확인해 줘.')
         ctx = AgentContextV26(ui_mode='streamlit')
         if original is None:
-            if session_rows(todo['id']):
+            # A first occurrence requires an empty schedule. Adding to a series
+            # requires the exact set of occurrences shown when the form opened.
+            if schedule_rows(todo['id']) != (add_to or []):
                 raise AgentError('화면을 연 뒤 회차가 바뀌었어. 수정할 회차를 다시 선택해 줘.')
             stage_selected_session(todo, values['work_date'], values['start_time'], values['minutes'],
                                    values['location'], fixed, ctx)
-            ctx.pending['expect_no_sessions'] = True
+            ctx.pending['expect_no_sessions'] = not add_to
         else:
             try:
                 row = _session(original['id'])

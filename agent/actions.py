@@ -235,11 +235,19 @@ def _stage_scoped_sessions(scope, ctx, expected_ids=None):
         raise AgentError(f'한 번에 최대 {MAX_BULK_DELETE}회차까지 삭제할 수 있어.')
     ctx.last_range = (scope['start'], scope['end'])
     ctx.last_session_ids = set(ids)
+    summary = None
+    if ctx.ui_mode == 'streamlit' and len(rows) > 1 and scope['start'] == scope['end']:
+        lines = [f"{scope['start']}에 시작하는 아래 일정 {len(rows)}건을 삭제할까요?", '']
+        for row in rows:
+            interval = format_session_interval(row).replace('~', '–').replace('(T)', ' (다음 날)')
+            lines.append(f"- {interval} · {row['title']} (회차 {row['id']})")
+        lines += ['', '할 일 자체와 다른 날짜에 시작하는 일정은 유지돼요.']
+        summary = '\n'.join(lines)
     return _stage('delete_sessions_by_ids',
                   {'session_ids': ids, 'range': list(ctx.last_range),
                    'excluded_title_terms': scope.get('excluded', [])},
                   ctx, rows, {row['id']: _snapshot(row) for row in rows},
-                  delete_scope={**scope, 'rows': [dict(row) for row in rows]})
+                  delete_scope={**scope, 'rows': [dict(row) for row in rows]}, summary=summary)
 
 
 def _stage_delete_ids(a, ctx, *, scoped_title=None, scoped_time=None, scoped_todo_id=None, verified=False):

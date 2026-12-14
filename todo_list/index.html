@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {color-scheme:dark; --accent:#a1bbff; --muted:#abb5c8; --line:#323946}
+* {box-sizing:border-box}
+body {margin:0;background:#14161c;color:#edf1f9;font:15px/1.45 "Segoe UI","Malgun Gothic",sans-serif}
+#list {min-height:122px;max-height:620px;overflow:auto;scrollbar-width:thin;padding:0 4px 4px 0}
+h3 {display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;font-weight:600;margin:10px 10px 6px}
+h3::after {content:"";height:1px;background:var(--line);flex:1}
+.row {display:flex;align-items:center;padding-right:4px;margin-bottom:3px;border-radius:11px}
+.row:hover, #menu button:hover, .more:hover {background:#232936}
+.row.selected {background:#23314c}
+.row.selected strong {color:#b5cbff}
+.row.target {box-shadow:inset 0 0 0 1px var(--accent)}
+button {display:flex;align-items:center;border:0;background:transparent;color:inherit;cursor:pointer;
+ font:inherit;min-height:44px;gap:10px;text-align:left;border-radius:9px;touch-action:manipulation}
+button:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.task {flex:1;min-width:0;padding:11px 6px 11px 11px}
+.task::before {content:"";width:14px;height:14px;border:1.5px solid #9aa8bc;border-radius:50%;box-sizing:border-box;flex:none}
+.task.doing::before {background:linear-gradient(90deg,var(--accent) 50%,transparent 50%);border-color:var(--accent)}
+.task.done::before {content:"✓";font-size:12px;line-height:12px;text-align:center;background:var(--accent);color:#14161c}
+.task.done strong {text-decoration:line-through;color:var(--muted)}
+.text {flex:1;min-width:0;overflow-wrap:anywhere;word-break:keep-all}
+strong {font-weight:600;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+small {display:block;color:var(--muted);font-size:13px;margin-top:3px;overflow-wrap:anywhere}
+.due {color:#ffbe89;font-size:12px;font-weight:600}
+.late {color:#ff9d9d}
+.more {flex:0 0 44px;justify-content:center;font-size:21px;color:var(--muted)}
+#menu {position:fixed;border:1px solid #414b5b;background:#222834;border-radius:12px;width:144px;
+ padding:4px;box-shadow:0 8px 22px #0006}
+#menu button {width:100%;padding:8px 13px}
+#menu button:hover {background:#303949}
+#menu [data-action="delete"] {color:#ff9d9d}
+@media(max-width:380px){.task {padding:10px 0 10px 6px;gap:7px}small{font-size:12px}}
+</style>
+<div id="list" aria-label="할 일" role="list"></div>
+<div id="menu" role="group" aria-label="할 일 메뉴" hidden>
+  <button data-action="edit"><span aria-hidden="true">✎</span>수정</button>
+  <button data-action="delete"><span aria-hidden="true">−</span>삭제</button>
+</div>
+<script>
+// Only report navigation. The parent validates the opaque row key and owns all approvals.
+const list = document.querySelector('#list'), menu = document.querySelector('#menu')
+let target = null, returnFocus = null, height = 0
+function send(type, data) {
+  window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:' + type, ...data}, location.origin)
+}
+function resize() {
+  const h = Math.ceil(list.getBoundingClientRect().height)
+  if (h && h !== height) {
+    height = h
+    send('setFrameHeight', {height:h})
+  }
+}
+function closeMenu(restore = false) {
+  if (!target) return
+  target.classList.remove('target')
+  target.querySelector('.more').setAttribute('aria-expanded','false')
+  menu.hidden = true
+  if (restore) returnFocus.focus({preventScroll:true})
+  target = null
+}
+function showMenu(row, button, x, y) {
+  closeMenu()
+  target = row
+  returnFocus = button
+  target.classList.add('target')
+  target.querySelector('.more').setAttribute('aria-expanded','true')
+  menu.hidden = false
+  menu.style.left = Math.max(3,Math.min(x,innerWidth-menu.offsetWidth-5))+'px'
+  menu.style.top = Math.max(3,Math.min(y,innerHeight-menu.offsetHeight-5))+'px'
+  menu.querySelector('button').focus({preventScroll:true})
+}
+function choose(row, action) {
+  closeMenu()
+  send('setComponentValue', {dataType:'json',value:{token:row.dataset.token,action,nonce:Date.now()}})
+}
+function node(tag, text, cls = '') {
+  const el = document.createElement(tag)
+  el.className = cls
+  el.textContent = text
+  return el
+}
+function render({items,selected}) {
+  closeMenu()
+  const pos = list.scrollTop, fragment = document.createDocumentFragment()
+  let group
+  for (const item of items) {
+    if (group !== item.group) {
+      group = item.group
+      fragment.append(node('h3',group))
+    }
+    const row = node('div','','row' + (item.token === selected ? ' selected' : ''))
+    row.dataset.token = item.token
+    row.setAttribute('role','listitem')
+    const button = node('button','','task ' + item.state)
+    button.setAttribute('aria-current',String(item.token === selected))
+    const text = node('span','','text')
+    text.append(node('strong',item.title),node('small',item.meta))
+    if (item.due) text.append(node('span',item.due,item.late ? 'due late' : 'due'))
+    button.append(text)
+    button.onclick = () => choose(row,'view')
+    const more = node('button','⋯','more')
+    more.setAttribute('aria-label',item.title+' 메뉴')
+    more.setAttribute('aria-expanded','false')
+    more.onclick = () => {
+      if (target === row) return closeMenu(true)
+      const rect = more.getBoundingClientRect()
+      showMenu(row,more,rect.right-144,rect.bottom)
+    }
+    row.oncontextmenu = e => {
+      e.preventDefault()
+      const rect = button.getBoundingClientRect()
+      showMenu(row, button, e.clientX || rect.left+16, e.clientY || rect.bottom)
+    }
+    row.append(button,more)
+    fragment.append(row)
+  }
+  list.replaceChildren(fragment)
+  list.scrollTop = pos
+  resize()
+}
+menu.onclick = e => {
+  const button = e.target.closest('button')
+  if (button && target) choose(target,button.dataset.action)
+}
+document.addEventListener('pointerdown',e=>{
+  if (!menu.contains(e.target) && !e.target.closest('.more')) closeMenu()
+})
+document.addEventListener('keydown',e=>{
+  if (e.key === 'Escape') closeMenu(true)
+  if (target && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault()
+    const buttons = menu.querySelectorAll('button')
+    buttons[document.activeElement===buttons[0]?1:0].focus()
+  }
+})
+document.addEventListener('focusin',e=>{if (target && !menu.contains(e.target) && e.target!==returnFocus) closeMenu()})
+list.addEventListener('scroll',()=>closeMenu())
+window.addEventListener('blur',()=>closeMenu())
+window.addEventListener('message',e=>{
+  if (e.source===parent && e.origin===location.origin && e.data?.type==='streamlit:render') render(e.data.args)
+})
+new ResizeObserver(resize).observe(list)
+send('componentReady',{apiVersion:1})
+</script>
+</html>

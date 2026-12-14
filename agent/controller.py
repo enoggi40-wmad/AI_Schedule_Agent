@@ -927,16 +927,20 @@ def _move_request(raw):
     return bool(re.search(r'옮겨|옮기|옮길|미뤄|미루|이동|앞당겨|늦춰', raw))
 
 
-_EDIT_COMMAND = r'(?:수정|변경|편집)(?:\s*(?:해\s*(?:줘|주세요)|할게|하고\s*싶어))?[.!?]?'
+_EDIT_WISH = (r'(?:(?:수정|편집|변경)(?:\s*(?:해\s*(?:줘|주세요|줄래요?)|할\s*(?:거야|거예요|거에요|래요?|게요?)'
+              r'|하고\s*싶(?:어(?:요)?|습니다)|하려고(?:\s*해요)?))?'
+              r'|바꿔\s*(?:줘|주세요|줄래요?)|바꾸고\s*싶어(?:요)?)')
+_EDIT_COMMAND = _EDIT_WISH + r'[.!?]?'
 _EDIT_DAY = r'(오늘|내일|모레|\d{4}-\d{1,2}-\d{1,2})'
-_OPEN_DAY_EDIT = re.compile(rf'(?:{_EDIT_DAY}(?:의|에)?\s*)?(?:일정|회차)(?:을|를)?\s*{_EDIT_COMMAND}')
 _OPEN_NAMED_EDIT = re.compile(rf'{_EDIT_DAY}(?:의|에)?\s+(.+?)\s+(?:일정|회차)(?:을|를)?\s*{_EDIT_COMMAND}')
 _OPEN_ID_EDIT = re.compile(
     rf'(TODO|회차|세션)\s*(?:ID\s*[:：#]?\s*)?(\d+)(?:번)?(?:을|를)?\s*{_EDIT_COMMAND}', re.I)
 _FIELD_TARGET_ID = re.compile(r'(TODO|회차|세션)?\s*ID\s*[:：#]?\s*(\d+)[.!]?', re.I)
 _PICK_DAY = (r'(?:오늘|내일|모레|(?:이번\s*주\s*|다음\s*주\s*)?[월화수목금토일]요일'
              r'|\d{4}-\d{1,2}-\d{1,2}|(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}[/.]\d{1,2})')
-_EDIT_WISH = r'(?:수정|편집|변경)(?:\s*(?:해\s*(?:줘|주세요)|할\s*(?:거야|래|게)|하고\s*싶어))?'
+_OPEN_DAY_EDIT = re.compile(
+    rf'(?:(?P<day>{_PICK_DAY})(?:의|에)?\s*)?(?:(?:기존|잡힌|등록된)\s*)?'
+    rf'(?:일정|회차|스케줄|스케쥴)(?:을|를)?\s*(?:좀\s*)?{_EDIT_COMMAND}')
 _TODO_NOUN = r'(?:TODO|투두|할\s*일)'
 _PICK_TODO = re.compile(
     rf'(?:(?P<day>{_PICK_DAY})(?:의|에)?\s*)?(?:{_TODO_NOUN}(?:\s*목록(?:에서)?)?(?:을|를)?\s*{_EDIT_WISH}'
@@ -995,6 +999,23 @@ def _field_edit_question(ctx, error=None):
             if ctx.ui_mode != 'streamlit':
                 question += '\n' + '\n'.join(f"{n}. {r['title']} (TODO ID:{r['id']})"
                                             for n, r in enumerate(choices.values(), 1))
+    elif draft['kind'] == 'session' and draft['selected'] is None and ctx.ui_mode == 'streamlit':
+        draft.update(stage='target', expected_input='target', old_value=None)
+        day = draft.get('session_day')
+        if draft['candidates']:
+            label = _navigation.full_label(day) + ' ' if day else ''
+            prompt = (error + ' ' if error else '') + f'{label}어떤 일정을 수정할까요?'
+            labels = []
+            for n, row in enumerate(draft['candidates'].values(), 1):
+                interval = format_session_interval(row).replace('~', '–').replace('(T)', ' (다음 날)')
+                labels.append(f"{n}. {interval} · {row['title']}")
+            draft['target_labels'] = labels
+            # Keep the complete numbered answer for text clients and model context.
+            return _reply(ctx, 'needs_information', prompt + '\n' + '\n'.join(labels), button_prompt=prompt)
+        elif day:
+            question = f'{_navigation.full_label(day)}에 수정할 일정이 없어요. 다른 날짜를 골라 주세요.'
+        else:
+            question = '어느 날짜의 일정을 수정할까요?'
     elif draft['selected'] is None:
         draft.update(stage='target', expected_input='target', old_value=None)
         choices = '\n'.join(
@@ -1012,10 +1033,14 @@ def _field_edit_question(ctx, error=None):
         current = draft['candidates'][draft['selected']]
         field = draft['field']
         reference = f"{'회차' if draft['kind'] == 'session' else 'TODO'} ID {current['id']} '{current['title']}'"
+        if draft['kind'] == 'session' and ctx.ui_mode == 'streamlit':
+            reference = f"{_navigation.day_label(current['work_date'])} {current['start_time']} ‘{current['title']}’"
         if field is None:
             draft.update(stage='field', expected_input='field', old_value=None)
             fields = ', '.join(FIELDS[key][0] for key in SUPPORTED[draft['kind']])
             question = f'{reference}의 어떤 항목을 어떤 값으로 수정할까? 먼저 항목을 골라 줘. {fields}'
+            if draft['kind'] == 'session' and ctx.ui_mode == 'streamlit':
+                question = f'{reference} 일정에서 무엇을 바꿀까요?'
         else:
             label, _, kind = FIELDS[field]
             old = field_value(current, field)
@@ -1028,10 +1053,12 @@ def _field_edit_question(ctx, error=None):
     return _reply(ctx, 'needs_information', (error + ' ' if error else '') + question)
 
 
-def _begin_field_edit(ctx, kind, rows, *, error=None, requested_title=None):
+def _begin_field_edit(ctx, kind, rows, *, error=None, requested_title=None, session_day=None):
     snapshots = {row['id']: dict(row) for row in rows}
     selected = next(iter(snapshots)) if len(snapshots) == 1 else None
     ctx.field_edit_draft = {'kind': kind, 'candidates': snapshots, 'selected': selected, 'field': None}
+    if session_day:
+        ctx.field_edit_draft['session_day'] = session_day
     if requested_title is not None:
         ctx.field_edit_draft.update(field='title', requested_title=requested_title)
     return _field_edit_question(ctx, error)
@@ -1051,6 +1078,11 @@ def _begin_deadline_edit(match, ctx):
         return _continue_field_edit(match['value'], ctx)
     ctx.field_edit_draft['requested_deadline'] = match['value']
     return _field_edit_question(ctx)
+
+
+def _edit_sessions_for_day(ctx, day):
+    rows = [_session(row['id']) for row in _session_query(day, day)] if day else []
+    return _begin_field_edit(ctx, 'session', rows, session_day=day)
 
 
 def _direct_field_edit(raw, ctx):
@@ -1093,11 +1125,6 @@ def _direct_field_edit(raw, ctx):
         rows = [_session(row['id']) for row in _session_query(day, day) if row['title'] == title]
         error = None if rows else '그 날짜에 제목이 일치하는 회차가 없어.'
         return _begin_field_edit(ctx, 'session', rows, error=error)
-    opening = _OPEN_DAY_EDIT.fullmatch(raw)
-    if opening:
-        day = _date(opening[1]) if opening[1] else None
-        return _begin_field_edit(ctx, 'session',
-                                 [_session(row['id']) for row in _session_query(day, day)] if day else [])
     return None
 
 
@@ -1112,9 +1139,8 @@ def _continue_field_edit(raw, ctx):
                 return _pick_todos_for_day(ctx, answer)
             if not draft['candidates']:
                 return _field_edit_question(ctx)
-        if kind == 'session' and re.fullmatch(_EDIT_DAY, raw.rstrip('.!')):
-            day = _date(raw.rstrip('.!'))
-            return _begin_field_edit(ctx, kind, [_session(row['id']) for row in _session_query(day, day)])
+        if kind == 'session' and re.fullmatch(_PICK_DAY, raw.rstrip('.!')):
+            return _edit_sessions_for_day(ctx, _date(raw.rstrip('.!')))
         ordinal = re.fullmatch(r'(\d+)\s*번[.!]?', raw)
         typed = _FIELD_TARGET_ID.fullmatch(raw)
         snapshots = draft['candidates']
@@ -1123,7 +1149,7 @@ def _continue_field_edit(raw, ctx):
             target = list(snapshots)[int(ordinal[1]) - 1]
         elif typed and (not typed[1] or (typed[1].casefold() == 'todo') == (kind == 'todo')):
             target = int(typed[2])
-            if not snapshots:
+            if not snapshots and not draft.get('session_day'):
                 row = _field_edit_row(kind, target)
                 snapshots[target] = dict(row)
         elif not ordinal and not typed:
@@ -1472,11 +1498,22 @@ def _forget_list(ctx):
 
 _DELETE_COMMAND = (
     r'(?:삭제(?:\s*(?:해\s*줘|해\s*주세요|할\s*(?:거야|게|(?:거|것이?)\s*있어)|하고\s*싶어))?'
-    r'|(?:지울|없앨)\s*(?:거야|게|(?:거|것이?)\s*있어)|지워\s*줘|없애\s*줘)[.!?]?'
+    r'|(?:지울|없앨)\s*(?:거야|게|(?:거|것이?)\s*있어)|(?:지워|없애)\s*(?:줘|주세요))[.!?]?'
 )
+_SESSION_NOUN = r'(?:수행\s*)?(?:일정|회차|스케줄|스케쥴)들?'
+# Only an entire, unqualified day expression can request all its sessions.
+# A title, time, quoted text, exclusion or ID must go through target resolution.
+_DAY_SESSION_DELETE = re.compile(
+    rf'(?P<day>{_PICK_DAY})(?:에|의)?\s*(?:(?:모든|전체|전부)\s*)?{_SESSION_NOUN}'
+    r'(?:만|을|를)?\s*(?:(?:다|모두|전부|전체)(?:를)?\s*'
+    r'|(?P<one>(?:중(?:에|에서)?\s*)?(?:하나|한\s*(?:건|개))(?:만|를)?)\s*)?'
+    r'(?:삭제\s*해|지워|없애)\s*(?:줘|주세요)[.!?]?')
+_SELECTED_DELETE = re.compile(
+    r'(?:(?:이|그|방금\s*(?:고른|선택한)|선택한)\s*(?:일정|회차)|이거|그거|이것|그것)'
+    r'(?:만|을|를)?\s*' + _DELETE_COMMAND)
 _OPEN_SESSION_DELETE = re.compile(
     r'(?:(?:오늘|내일|모레|\d{4}-\d{1,2}-\d{1,2})(?:에|의)?\s*)?'
-    r'(?:(?:수행\s*)?(?:일정|회차)\s*(?:중(?:에|에서)?|을|를|만)?\s*)?'
+    rf'(?:{_SESSION_NOUN}\s*(?:중(?:에|에서)?|을|를|만)?\s*)?'
     r'(?:(?:하나|한\s*개)(?:를)?\s*)?' + _DELETE_COMMAND
 )
 _OPEN_TODO_DELETE = re.compile(r'TODO\s*(?:(?:자체|전체)\s*)?(?:도|까지|를|만)?\s*'
@@ -1963,7 +2000,7 @@ def _direct_named_delete(raw, ctx):
             ctx.delete_target_draft = {'title': title, 'date': ev['date_value'], 'scope': 'session',
                                        'time': None, 'candidates': rows}
             return _delete_target_question(ctx)
-        title = re.sub(r'\s*(?:수행\s*)?(?:회차|일정)(?:만|을|를)?$|만$', '', title).strip(' "\'“”‘’')
+        title = re.sub(rf'\s*{_SESSION_NOUN}(?:만|을|를)?$|만$', '', title).strip(' "\'“”‘’')
         if ev['time_value'] and not db.execute('SELECT 1 FROM todo WHERE title=?', (title,)).fetchone():
             title = re.sub(r'^(?:잡힌|시작하는|예정된)\s+', '', title)
         if not title or re.fullmatch(r'(?:(?:전부|전체|모든)\s*)?(?:수행\s*)?일정(?:을|를)?(?:\s*(?:전부|모두))?', title):
@@ -2197,6 +2234,23 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
         # '지금 뭐부터 하면 좋을까?': the same three as the top of the 일정 screen, chosen by code.
         ctx.messages.append({'role': 'user', 'content': text})
         return _reply(ctx, 'answered', recommend_text())
+    # A generic edit starts with the actual day's sessions. Don't let a model
+    # reinterpret this request or consume it as the answer to a different draft.
+    opening = _OPEN_DAY_EDIT.fullmatch(text) if not registration_value else None
+    if opening and not (ctx.draft or {}).get('conflict'):
+        ctx.last_user_text = text
+        ctx.messages.append({'role': 'user', 'content': text})
+        field = ctx.field_edit_draft or {}
+        if not opening['day'] and field.get('kind') == 'session' and not ctx.pending:
+            return _field_edit_question(ctx)
+        clear_work(ctx)
+        _forget_list(ctx)
+        ctx.last_read_session = ctx.last_deleted_session_todo = None
+        try:
+            day = _date(opening['day']) if opening['day'] else None
+        except AgentError as exc:
+            return _begin_field_edit(ctx, 'session', [], error=str(exc))
+        return _edit_sessions_for_day(ctx, day)
     if ctx.understand_draft and text and not registration_value:
         answered = _understand.continue_draft(text, ctx)
         if answered is not None:
@@ -2364,6 +2418,30 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
         ctx.approval_reconfirm = False
         return _reply(ctx, 'awaiting_user_approval', ctx.pending['summary'], summary=ctx.pending['summary'])
     delete_request = re.sub(r'^아니(?:요)?\s*[,，]\s*', '', text)
+    if intent == Intent.DELETE:
+        day_request = _DAY_SESSION_DELETE.fullmatch(delete_request)
+        selected_request = field.get('kind') == 'session' and _SELECTED_DELETE.fullmatch(delete_request)
+        if day_request or selected_request:
+            # A new delete supersedes the edit, including any unapproved changes.
+            clear_work(ctx)
+            _forget_list(ctx)
+            ctx.last_user_text = text
+            ctx.messages.append({'role': 'user', 'content': text})
+            try:
+                if day_request:
+                    day = _date(day_request['day'])
+                    if day_request['one']:
+                        return _wait_for_delete_target(ctx, day)
+                    return _stage_scoped_sessions({'start': day, 'end': day}, ctx)
+                chosen = field['selected']
+                if chosen is None or schedule_list or just_read:
+                    return _wait_for_delete_target(ctx, field.get('session_day'))
+                row = _session(chosen)
+                if dict(row) != field['candidates'][chosen]:
+                    return _reply(ctx, 'needs_information', '선택한 일정이 바뀌었어요. 다시 선택해 주세요.')
+                return _stage_selected_session_delete(ctx, row)
+            except (AgentError, ValueError, sqlite3.Error) as exc:
+                return _reply(ctx, 'needs_information', str(exc))
     if intent == Intent.DELETE and _OPEN_TODO_DELETE.fullmatch(delete_request):
         referential = re.match(r'TODO\s*(?:(?:자체|전체)\s*)?(?:도|까지)', delete_request, re.I)
         return _begin_todo_delete(ctx, deleted_todo, referential=bool(referential))
@@ -2403,7 +2481,7 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
     if intent == Intent.APPROVE and not ctx.pending and current not in {Intent.CREATE, Intent.UPDATE}:
         return _reply(ctx, 'no_pending', NO_PENDING_TEXT)
     field_revision = ctx.pending and ctx.pending.get('field_edit')
-    opening_edit = (_OPEN_DAY_EDIT.fullmatch(text) or _OPEN_NAMED_EDIT.fullmatch(text)
+    opening_edit = (_OPEN_NAMED_EDIT.fullmatch(text)
                     or _OPEN_ID_EDIT.fullmatch(text) or _ORDINAL_EDIT.fullmatch(text)
                     or _ORDINAL_RENAME.fullmatch(text) or NAMED_RENAME.fullmatch(text))
     new_edit = intent == Intent.UPDATE and (

@@ -3,6 +3,7 @@ import calendar
 from collections import defaultdict
 from datetime import date, time, timedelta
 import html
+import re
 from uuid import uuid4
 
 import streamlit as st
@@ -42,6 +43,13 @@ LEGEND = (('study', '공부'), ('career', '진로·일'), ('people', '사람·�
 MAX_DOTS = 4
 
 
+def _date_hint(cell, today, entries):
+    date_label = cell.isoformat() + (' · 오늘' if cell == today else '')
+    # Streamlit button help uses Markdown. Keep titles and separators literal.
+    lines = [re.sub(r'([\\\x60*_{}\[\]<>#~|])', r'\\\1', entry[0]) for entry in entries]
+    return '  \n'.join([date_label, *lines])
+
+
 def _month_grid(day):
     first = day.replace(day=1)
     last = day.replace(day=calendar.monthrange(day.year, day.month)[1])
@@ -57,7 +65,8 @@ def _month_grid(day):
     for r in events:
         mark = marks[r['work_date']].setdefault(r['todo_id'], {
             'lines': [], 'css': DOT_CLASS.get(r['domain'], 'etc'), 'due': False})
-        mark['lines'].append(f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)")
+        interval = format_session_interval(r).replace('~', '–', 1)
+        mark['lines'].append(f"{interval} {r['title']} ({r['minutes']}분)")
     for r in deadlines:
         mark = marks[r['deadline']].setdefault(r['id'], {
             'lines': [], 'css': DOT_CLASS.get(r['domain'], 'etc'), 'due': False})
@@ -88,13 +97,11 @@ def _month_grid(day):
                     continue
                 cell = day.replace(day=number)
                 entries = labels.get(cell.isoformat(), [])
-                hint = '\n'.join([cell.isoformat() + (' · 오늘' if cell == today else ''), *(e[0] for e in entries)])
+                hint = _date_hint(cell, today, entries)
                 column.button(str(number), key=f'cal_day_{cell}', help=hint,
                               type='primary' if cell == day else 'secondary',
                               use_container_width=True, on_click=open_calendar_day, args=(cell,))
                 if entries:
-                    # An empty circle per session in its category colour, a filled one for a deadline; the words stay in
-                    # each dot's tooltip and in the day list below.
                     dots = ''.join(f'<i class="dot {css}{" due" if due else ""}" title="{html.escape(text)}"></i>'
                                    for text, css, due in entries[:MAX_DOTS])
                     if len(entries) > MAX_DOTS:
@@ -175,12 +182,59 @@ def _edit_controls(todo, sessions, render_fields):
     st.button('편집 닫기', on_click=st.session_state.pop, args=('_cal_edit', None))
 
 
-def render_calendar(details_html, render_fields):
+def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
+    by_todo = defaultdict(list)
+    for session in sessions:  # already sorted by date and start time
+        by_todo[session['todo_id']].append(session)
+    by_id = {row['id']: row for row in rows}
+    ordered = [by_id[tid] for tid in by_todo]
+    ordered.extend(row for row in rows if row['id'] not in by_todo)
+    active, ongoing = [], []
+    for todo in ordered:
+        tid = todo['id']
+        shown = by_todo.get(tid, [])
+        labels = []
+        if any(session['work_date'] < day for session in shown):
+            labels.append('전날부터 이어지는 일정')
+        if todo['deadline'] == day:
+            labels.append('마감')
+        if tid in assigned:
+            labels.append('지정 수행일')
+        if not shown and todo['schedule_date'] == day:
+            labels.append('시작일')
+        if shown or labels:
+            active.append((todo, shown, ' · '.join(labels)))
+        else:
+            ongoing.append((todo, [], '진행 기간'))
+
+    def show_cards(items):
+        for todo, shown, label in items:
+            tid = todo['id']
+            with st.container(key=f'cal_card_{tid}'):
+                render_card(todo, shown, date_label=label)
+                if st.session_state.get('_cal_todo') == tid:
+                    _edit_controls(todo, shown, render_fields)
+                    st.button('수정 접기', key=f'cal_close_{tid}', on_click=_pick_todo, args=(None,))
+                else:
+                    st.button('수정', key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,),
+                              help='이 할 일의 수정 메뉴 열기')
+
+    if active:
+        show_cards(active)
+    else:
+        st.info('이 날짜에 잡힌 일정이나 마감이 없어요.')
+    if ongoing:
+        with st.expander(f'진행 기간에 포함된 할 일 {len(ongoing)}개'):
+            show_cards(ongoing)
+
+
+def render_calendar(render_card, render_fields):
     st.title('캘린더')
     state = st.session_state
     if state.get('_cal_from_chat'):
         st.button('오늘 화면으로 돌아가기', on_click=_return_to_chat)
     day = state.setdefault('_cal_day', korea_now().date())
+    day_key = day.isoformat()
     state.setdefault('calendar_month', day)
     scope = st.radio('조회 범위', ('날짜별', '전체 TODO 목록'), horizontal=True, key='cal_scope', format_func=lambda v: v.replace('TODO', '할 일'),
                      on_change=_clear_detail, label_visibility='collapsed')
@@ -191,15 +245,12 @@ def render_calendar(details_html, render_fields):
     else:
         st.subheader('전체 할 일 목록')
     with DB_LOCK:
-        rows = (editable_todos_on(str(day)) if daily else
+        rows = (editable_todos_on(day_key) if daily else
                 db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' ORDER BY id").fetchall())
-        sessions = _session_query(str(day), str(day), include_overlaps=True) if daily else []
+        sessions = _session_query(day_key, day_key, include_overlaps=True) if daily else []
         assigned = {r[0] for r in db.execute('SELECT todo_id FROM selected_pattern_dates WHERE work_date=?',
-                                                  (str(day),))} if daily else set()
+                                             (day_key,))} if daily else set()
     by_id = {r['id']: r for r in rows}
-    by_todo = defaultdict(list)
-    for s in sessions:
-        by_todo[s['todo_id']].append(s)
     notice = state.pop('_cal_notice', None)
     if notice:
         getattr(st, notice[0])(notice[1])
@@ -208,38 +259,22 @@ def render_calendar(details_html, render_fields):
     if not rows:
         st.info('이 날짜에 해당하는 할 일이 없어요.' if daily else '수정할 할 일이 없어요.')
         return
-    labels = {}
+    if daily:
+        _show_day_list(rows, sessions, day_key, assigned, render_card, render_fields)
+        return
+
     names = display_titles(rows)
-    for r in rows:
-        tid = r['id']
-        reasons = []
-        if daily:
-            for s in by_todo[tid]:
-                reasons.append(f"{s['start_time']} 수행" if s['work_date'] == str(day) else '전날부터 수행 중')
-            if r['deadline'] == str(day):
-                reasons.append('마감')
-            if tid in assigned:
-                reasons.append('지정 수행일')
-            if not reasons:
-                reasons.append('시작일' if r['schedule_date'] == str(day) else '진행 기간')
-        labels[tid] = ' · '.join([names[tid], *reasons])
-    if daily and len(rows) <= 5:
-        for tid, label in labels.items():
-            st.button(label, key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,), use_container_width=True)
-    else:
-        st.selectbox('할 일 검색 및 선택', list(labels), index=None, format_func=labels.get,
-                     placeholder='제목을 입력하거나 목록에서 선택', key='cal_pick', on_change=_select_from_search)
+    st.selectbox('할 일 검색 및 선택', list(names), index=None, format_func=names.get,
+                 placeholder='제목을 입력하거나 목록에서 선택', key='cal_pick', on_change=_select_from_search)
     todo = by_id.get(state.get('_cal_todo'))
     if todo is None:
         return
     with DB_LOCK:
-        shown = by_todo[todo['id']] if daily else session_rows(todo['id'])
-    st.subheader(todo['title'])
-    st.text(f"마감일 {todo['deadline'] or '미정'}  ·  {todo['progress'] or '미진행'}")
-    st.markdown(f'<div class="quest-card">{details_html(todo)}</div>', unsafe_allow_html=True)
-    intervals = [format_session_interval(s) for s in shown]
-    for s, interval in zip(shown, intervals):
-        st.text(f"{s['work_date']}  {interval}  ·  {s['minutes']}분")
-    if any('(T)' in interval for interval in intervals):
+        shown = session_rows(todo['id'])
+    render_card(todo, [], date_label=f"마감일 {todo['deadline'] or '미정'} · {todo['progress'] or '미진행'}")
+    for session in shown:
+        interval = format_session_interval(session)
+        st.text(f"{session['work_date']}  {interval}  ·  {session['minutes']}분")
+    if any('(T)' in format_session_interval(session) for session in shown):
         st.caption('(T) = 다음 날')
     _edit_controls(todo, shown, render_fields)

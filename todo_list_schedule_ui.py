@@ -5,6 +5,8 @@ import streamlit as st
 
 from agent import todo_editor
 from agent.daily_range import is_daily
+from database.connection import korea_now
+from services.calendar import format_session_interval
 
 
 def iso_value(value, kind):
@@ -54,9 +56,19 @@ def basic_fields(todo, container):
         clock = _clock_input('기본 시작 시각', todo['start_time'], base+'start_time')
         if _changed_clock(clock, todo['start_time']):
             fields['start_time'] = clock
-        fields['fixed'] = st.checkbox('TODO 전체 고정', todo_editor.is_fixed(todo['fixed']), key=base+'fixed',
-                                      help='켜면 이 TODO의 모든 회차 이동을 막아.')
+        fields['fixed'] = st.checkbox('할 일 전체 고정', todo_editor.is_fixed(todo['fixed']), key=base+'fixed',
+                                      help='켜면 연결된 모든 일정의 이동을 막아요.')
     return fields
+
+
+def session_label(row):
+    span = format_session_interval(row).replace('~', '–').replace('(T)', ' (다음 날)')
+    return f"{row['work_date']} · {span} · {row['minutes']}분"
+
+
+def nearest(rows):
+    now = korea_now().strftime('%Y-%m-%d %H:%M')
+    return next((i for i, r in enumerate(rows) if f"{r['work_date']} {r['start_time']}" >= now), len(rows)-1)
 
 
 def schedule_form(todo, mode):
@@ -77,33 +89,36 @@ def schedule_form(todo, mode):
         return None
 
     selected = None
+    by_id = {row['id']: row for row in rows}
+    default = st.session_state.get(base+'initial')
+    if default is not None and default not in by_id:
+        st.warning('선택한 일정이 사라졌어요. 취소하고 다시 선택해 주세요.')
+        return None
     if rows:
-        by_id = {row['id']: row for row in rows}
-        def label(sid):
-            row = by_id[sid]
-            return f"{row['work_date']} {row['start_time']} · {row['minutes']}분 · 회차 ID {sid}"
-        sid = st.selectbox('수정할 수행 회차', list(by_id), index=0 if len(rows) == 1 else None,
-                           format_func=label, placeholder='날짜와 시간을 확인하고 선택', key=base+'pick')
-        if sid is None:
-            return None
-        selected = by_id[sid]
-    else:
-        st.caption('날짜와 시작 시각을 지정하면 이 TODO에 첫 수행 회차가 추가돼.')
+        index = list(by_id).index(default) if default is not None else nearest(rows)
+        sid = st.selectbox('수정할 수행 일정', [*by_id, 'add'], index=index,
+                           format_func=lambda n: '＋ 새 일정 추가' if n == 'add' else session_label(by_id[n]),
+                           key=base+'pick')
+        if sid != 'add':
+            selected = by_id[sid]
+    if not selected:
+        st.caption('날짜와 시작 시각을 지정해 이 할 일에 수행 일정을 추가하세요.')
     initial = selected if selected is not None else {
-        'work_date': todo['schedule_date'], 'start_time': todo['start_time'], 'location': todo['location'],
+        'work_date': None if rows else todo['schedule_date'], 'start_time': todo['start_time'], 'location': todo['location'],
         'minutes': todo['daily_minutes'] if is_daily(todo) else todo['minutes'], 'fixed': todo['fixed']}
-    form = base + (str(selected['id']) if selected else 'first_session')
+    form = base + (str(selected['id']) if selected else 'new')
     if selected and todo_editor.is_fixed(todo['fixed']):
-        st.info('회차를 옮기려면 먼저 TODO 정보의 추가 속성에서 전체 고정을 해제해 줘.')
-    with st.form(form):
+        st.info('일정을 옮기려면 할 일 정보 → 추가 속성에서 전체 고정을 해제해 주세요.')
+    with st.form(form, enter_to_submit=False):
         day = st.date_input('수행 날짜', iso_value(initial['work_date'], date), key=form+'_date')
         clock = _clock_input('시작 시각', initial['start_time'], form+'_time')
         initial_minutes = _minutes(initial['minutes'])
         minutes = st.number_input('소요 시간(분)', min_value=1, max_value=max(1440, initial_minutes or 0),
                                   value=initial_minutes, key=form+'_minutes')
-        location = st.text_input('회차 장소', initial['location'] or '', max_chars=100, key=form+'_location')
-        fixed = st.checkbox('이 회차 고정', todo_editor.is_fixed(initial['fixed']), key=form+'_fixed')
-        saved = st.form_submit_button('회차 변경 제안' if selected else '첫 회차 추가 제안')
+        location = st.text_input('장소', initial['location'] or '', max_chars=100, key=form+'_location')
+        fixed = st.checkbox('이 일정 고정', todo_editor.is_fixed(initial['fixed']), key=form+'_fixed')
+        saved = st.form_submit_button('변경 확인' if selected else '추가 확인')
     if saved:
-        return todo_editor.prepare_schedule(todo, selected, day and day.isoformat(), clock, minutes, location, fixed)
+        return todo_editor.prepare_schedule(todo, selected, day and day.isoformat(), clock, minutes, location, fixed,
+                                            add_to=rows if selected is None else None)
     return None

@@ -191,7 +191,7 @@ async def verify_clients(port, database, report):
         calendar = "\n".join(text for text in a.markdown if 'class="cal-events"' in text)
         check("calendar reads only the seeded events", all(title in calendar for title in ("데이터베이스 수업", "졸업작품제작", "야간 검토")), "MEDIUM")
         check("calendar renders exact intervals including midnight",
-              "16:00~20:00" in calendar and "240분" in calendar and midnight_end in calendar, "MEDIUM")
+              "16:00–20:00" in calendar and "240분" in calendar and midnight_end.replace("~", "–") in calendar, "MEDIUM")
         await a.run(page=QUEST)
         quest = "\n".join(a.markdown)
         check("Quest Log uses stored minutes and categories", "중요" in quest and "보통" in quest and "졸업작품제작" in quest and "240분" in quest, "MEDIUM")
