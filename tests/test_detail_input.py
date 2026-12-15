@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import timedelta
 import json
 import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from pathlib import Path
 import sqlite3
 import sys
@@ -125,30 +126,37 @@ def main():
             approve.click().run()
             assert titles(tid) == ["1장 읽기", "감상 메모"] and todo(tid)["notes"] == "주말까지"
 
-            # 6. TODO list: numbered rows with 추가 in the edit form.
+            # 6. TODO list: numbered rows with 추가 in the edit form (12-14 screen: 수정 → 할 일 정보,
+            #    then 변경 확인 shows the change and 승인 saves it).
+            from tests.todo_list_helpers import approve as approve_card, open_todo, review_text
             app.sidebar.radio[0].set_value("📋 할 일 목록").run()
             assert not app.exception, app.exception
+            open_todo(app, tid, section="할 일 정보")
             new_key = f"todo_{tid}_new"
             app.text_input(key=f"{new_key}_item_1").input("독후감 초안")
             app.button(key=f"todo_{tid}_more").click().run()
             assert app.text_input(key=f"{new_key}_item_2").value == ""
             app.text_input(key=f"{new_key}_item_2").input("독후감 제출")
-            app.button(key=f"FormSubmitter:todo_{tid}_form-저장").click().run()
+            app.button(key=f"FormSubmitter:todo_{tid}_form-변경 확인").click().run()
+            assert not app.exception, app.exception
+            assert titles(tid) == ["1장 읽기", "감상 메모"] and "아직 저장되지 않았어요" in review_text(app)
+            approve_card(app, tid)
             assert not app.exception, app.exception
             assert titles(tid) == ["1장 읽기", "감상 메모", "독후감 초안", "독후감 제출"], titles(tid)
 
             # 7. The form follows a change saved elsewhere instead of keeping its first snapshot.
-            app.run()
+            open_todo(app, tid, section="할 일 정보")
             with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute("UPDATE todo SET title='독서 (개정)' WHERE id=?", (tid,))
             app.run()
             assert app.text_input(key=f"todo_{tid}_title").value == "독서 (개정)"
+            assert any("바뀌었어" in e.value for e in app.error), "the screen says the TODO changed"
             # ...but a save made on an old form is still rejected rather than overwriting.
             with closing(sqlite3.connect(path)) as conn, conn:
                 conn.execute("UPDATE todo SET notes='다른 곳에서 수정' WHERE id=?", (tid,))
             before = table()
             app.text_input(key=f"todo_{tid}_title").input("덮어쓰기 시도")
-            app.button(key=f"FormSubmitter:todo_{tid}_form-저장").click().run()
+            app.button(key=f"FormSubmitter:todo_{tid}_form-변경 확인").click().run()
             assert table() == before, "a stale form must not write"
             assert any("바뀌었어" in e.value for e in app.error), [e.value for e in app.error]
         db.close()

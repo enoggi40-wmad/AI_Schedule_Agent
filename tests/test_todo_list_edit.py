@@ -1,4 +1,6 @@
 """Edit and delete TODOs from the TODO list screen on a synthetic SQLite DB (AppTest + editor)."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from contextlib import closing
 from datetime import date, timedelta
 import json
@@ -23,6 +25,7 @@ def main():
         from agent.readers import AgentError
         from database.connection import db, korea_now
         from services.todo_details import checklist
+        from tests.todo_list_helpers import approve, cancel, open_todo, review_text
 
         day = (korea_now().date() + timedelta(days=2)).isoformat()
         later = lambda n: (korea_now().date() + timedelta(days=n)).isoformat()  # noqa: E731
@@ -107,14 +110,22 @@ def main():
         app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
         app.sidebar.radio[0].set_value(TODOS).run()
         assert not app.exception, app.exception
+        # 12-14 list screen: a row opens on 보기; 수정 → '할 일 정보' shows the form, and every save is
+        # shown for approval first (승인 / 취소), then the panel goes back to 보기.
+        open_todo(app, 3, section="할 일 정보")
         assert any("읽을 수 없어" in w.value for w in app.warning)  # corrupted checklist is not editable
+        open_todo(app, 4, section="할 일 정보")
         app.text_input(key="todo_4_title").set_value("독서 기록")
         app.text_area(key="todo_4_notes").set_value("한 장씩")
-        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        app.button(key="FormSubmitter:todo_4_form-변경 확인").click().run()
+        assert not app.exception, app.exception
+        assert rows()[4]["title"] == "독서" and "아직 저장되지 않았어요" in review_text(app)
+        approve(app, 4)
         assert not app.exception, app.exception
         assert rows()[4]["title"] == "독서 기록" and rows()[4]["notes"] == "한 장씩"
-        assert any("저장했어요" in s.value for s in app.success)
+        assert app.success, "a saved edit says so"
         assert not any(re.search(r'ID|TODO|Lifestyle', s.value) for s in app.success), [s.value for s in app.success]
+        app.button(key="todo_table").click().run()  # 표 보기 opens the table in a dialog
         table = app.dataframe[0].value
         assert any(row == "독서 기록" for row in table["제목"])
         period = dict(zip(table["제목"], table["기간"]))
@@ -125,6 +136,7 @@ def main():
             db.execute("DELETE FROM work_sessions WHERE todo_id=6")
             db.execute("DELETE FROM todo WHERE id IN (5, 6)")
         app.run()
+        open_todo(app, 4, section="할 일 정보")
 
         # A TODO without sub-tasks can get its first ones, and later ones are appended.
         assert checklist(rows()[4]) == []
@@ -133,22 +145,29 @@ def main():
         app.button(key="todo_4_more").click().run()
         assert checklist(rows()[4]) == [], "추가 only opens the next row"
         app.text_input(key="todo_4_new_item_2").set_value("개발")
-        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        app.button(key="FormSubmitter:todo_4_form-변경 확인").click().run()
+        assert checklist(rows()[4]) == [], "nothing is written before 승인"
+        approve(app, 4)
         assert not app.exception, app.exception
         assert [(i["title"], i["progress"]) for i in checklist(rows()[4])] == [("기획", "미진행"), ("개발", "미진행")]
+        open_todo(app, 4, section="할 일 정보")
         app.text_input(key="todo_4_new_item_1").set_value("기획")
-        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        app.button(key="FormSubmitter:todo_4_form-변경 확인").click().run()
         assert any("겹쳐" in e.value for e in app.error) and len(checklist(rows()[4])) == 2
         app.text_input(key="todo_4_new_item_1").set_value("검토")
-        app.button(key="FormSubmitter:todo_4_form-저장").click().run()
+        app.button(key="FormSubmitter:todo_4_form-변경 확인").click().run()
+        approve(app, 4)
         assert not app.exception and [i["title"] for i in checklist(rows()[4])] == ["기획", "개발", "검토"]
 
+        # 보기 → 삭제 → 전체 삭제 내용 확인 → 삭제 확인 card (취소 keeps it, 삭제 승인 deletes it).
         app.button(key="todo_4_delete_ask").click().run()
-        assert 4 in rows() and any("영구 삭제" in w.value for w in app.warning)
-        app.button(key="todo_4_delete_no").click().run()
+        app.button(key="todo_4_remove_all").click().run()
+        assert 4 in rows() and "영구 삭제" in review_text(app), review_text(app)
+        cancel(app, 4)
         assert 4 in rows()
         app.button(key="todo_4_delete_ask").click().run()
-        app.button(key="todo_4_delete_yes").click().run()
+        app.button(key="todo_4_remove_all").click().run()
+        approve(app, 4)
         assert not app.exception and 4 not in rows()
         assert set(rows()) == {1, 3}
         db.close()

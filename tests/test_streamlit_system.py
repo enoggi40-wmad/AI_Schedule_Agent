@@ -1,4 +1,6 @@
 """Exercise the real Streamlit server and WebSocket clients with synthetic SQLite data."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 import argparse
 import asyncio
 from contextlib import closing
@@ -197,6 +199,7 @@ async def verify_clients(port, database, report):
         check("Quest Log uses stored minutes and categories", "중요" in quest and "보통" in quest and "졸업작품제작" in quest and "240분" in quest, "MEDIUM")
         check("Quest Log renders exact intervals including midnight", "16:00~20:00" in quest and midnight_end in quest, "MEDIUM")
         await a.run(page=TODOS)
+        await a.run(button="표 보기")  # 12-14 list screen: the full table opens from 표 보기
         check("TODO page lists the seeded titles without internal IDs",
               sorted(item["제목"] for item in a.table_rows) ==
               sorted(item["title"] for item in initial["todo"]) and

@@ -76,6 +76,30 @@ def validate_move(args, original, clock):
         raise AgentError(f'옮긴 뒤에도 새 일정과 겹쳐 ({reason}). 다른 시각을 골라 줘.')
 
 
+def choice_notes(args, state, choices, *, moving):
+    """'07:30(‘운동’ 끝나고 바로), 06:30(‘운동’ 전에 끝나요)': why each offered time is there (B단계)."""
+    old = state['original']
+    other = args['title'] if moving else old['title']
+    try:
+        fixed = datetime.fromisoformat(f"{args['date']}T{args['time']}" if moving
+                                       else f"{old['work_date']}T{old['start_time']}")
+    except ValueError:
+        return ', '.join(choices)
+    fixed_start = fixed.hour * 60 + fixed.minute
+    fixed_end = fixed_start + int(args['minutes'] if moving else old['minutes'])
+    length = int(old['minutes'] if moving else args['minutes'])
+    notes = []
+    for clock in choices:
+        start = int(clock[:2]) * 60 + int(clock[3:])
+        if start == fixed_end:
+            notes.append(f'{clock}(‘{other}’ 끝나고 바로)')
+        elif start + length == fixed_start:
+            notes.append(f'{clock}(‘{other}’ 전에 끝나요)')
+        else:
+            notes.append(clock)
+    return ', '.join(notes)
+
+
 def suggested_times(args, state, *, moving):
     """Prefer slots near the other appointment, including exact non-round boundaries."""
     old = state['original']

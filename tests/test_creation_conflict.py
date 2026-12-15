@@ -50,8 +50,10 @@ class DayConflict(unittest.TestCase):
         self.assertIn('22:00', self.ctx.draft['conflict']['choices'])
         p = self.turn('22:00')
         self.assertEqual(p['status'], 'awaiting_user_approval')
-        self.assertIn('회차 ID 61', p['summary'])
-        self.assertIn('20:00–21:00 → 22:00–23:00', p['summary'])
+        # 12-15 B단계: the moved session is named by title, day and time, not by its ID.
+        self.assertNotIn('ID', p['summary'])
+        self.assertIn('기존 일정 ‘졸업 작품 제작’', p['summary'])
+        self.assertIn('20:00–21:00)은 22:00–23:00에 하도록 옮기고', p['summary'])
         self.assertIn('동아리 회식', p['summary'])
 
     def test_photo_three_turns_one_approval(self):

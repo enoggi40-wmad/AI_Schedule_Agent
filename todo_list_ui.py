@@ -1,6 +1,7 @@
 """List navigation is read-only. Only a native Streamlit approval can commit a proposal."""
 from datetime import date
 import html
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -256,6 +257,39 @@ def _review(tid, token, proposal):
     no.button('취소', key=f'todo_{tid}_no_{token}', on_click=_open, args=(tid,), use_container_width=True)
 
 
+def _owner():
+    """The chat's context holds the one change that can be undone, shared with this screen."""
+    if 'agent_ctx' not in st.session_state:
+        st.session_state.agent_ctx = agent.AgentContextV26(
+            ui_mode='streamlit', undo_mode=os.environ.get('TODO_AGENT_UNDO', '1') != '0')
+    return st.session_state.agent_ctx
+
+
+def _save_now(tid, proposal):
+    try:
+        message, rec = todo_editor.save_now(proposal)
+    except agent.AgentError as exc:
+        st.session_state['_todo_flash'] = ('error', str(exc))
+    else:
+        _owner().last_change = rec
+        st.session_state['_todo_flash'] = ('success', message)
+        st.session_state['_todo_undo'] = rec
+    _open(tid)
+    st.rerun()
+
+
+def _undo_click(rec):
+    owner = _owner()
+    if owner.last_change is not rec:
+        st.session_state['_todo_flash'] = ('error', '되돌릴 변경이 없어요. 그 뒤에 다른 변경이 있었어요.')
+        return
+    try:
+        st.session_state['_todo_flash'] = ('success', todo_editor.undo(owner))
+    except agent.AgentError as exc:
+        st.session_state['_todo_flash'] = ('error', str(exc))
+    _clear_form()
+
+
 def _detail(todo, item, edit_fields, details_html):
     state, tid = st.session_state, todo['id']
     with st.container(key='todo_back'):
@@ -299,7 +333,9 @@ def _detail(todo, item, edit_fields, details_html):
                                label_visibility='collapsed')
             proposal = (edit_fields(snapshot, '변경 확인', list_fields=True) if section == '할 일 정보'
                         else schedule_form(snapshot, section))
-        if proposal:
+        if proposal and _owner().undo_mode and todo_editor.is_small(proposal):
+            _save_now(tid, proposal)  # 6단계: saved at once, [되돌리기] instead of 승인
+        elif proposal:
             state.todo_review = (tid, uuid4().hex, proposal)
             st.rerun()
     except agent.AgentError as exc:
@@ -317,6 +353,11 @@ def render_todo_list(edit_fields, details_html):
     flash = state.pop('_todo_flash', None)
     if flash:
         getattr(st, flash[0])(plain(flash[1]))
+    rec = state.get('_todo_undo')
+    if rec is not None and rec is _owner().last_change:
+        st.button('되돌리기', key=f'todo_undo_{id(rec)}', icon=':material/undo:', on_click=_undo_click, args=(rec,))
+    elif rec is not None:
+        state.pop('_todo_undo', None)
     if not rows:
         _open()
         state.pop('todo_tokens', None)

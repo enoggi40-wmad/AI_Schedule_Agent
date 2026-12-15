@@ -1,4 +1,6 @@
 """Record the reported duration edit through the production Streamlit chat widget."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 import argparse
 import asyncio
 from contextlib import ExitStack

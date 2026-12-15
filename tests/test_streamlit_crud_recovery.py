@@ -1,4 +1,6 @@
 """Exercise CRUD transitions through the real app WebSocket and a fixture DB."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 import asyncio
 from contextlib import closing
 from datetime import datetime, timedelta

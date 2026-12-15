@@ -17,10 +17,11 @@ from agent.actions import (_SCHEDULE_TITLE_METADATA, _audit_unchanged_registrati
 from agent.readers import _date, _snapshot, _explicit_ids, editable_todos_on
 from agent.turn_state import NAMED_RENAME, Intent, active_operation, classify_turn, clear_work, tool_matches_intent
 from agent.registration_edit import registration_edit_turn
-from agent.creation_conflict import KEEP_BOTH, MOVE_EXISTING, NEW_TIME, overlap_question, suggested_times, validate_new_time
+from agent.creation_conflict import choice_notes, KEEP_BOTH, MOVE_EXISTING, NEW_TIME, overlap_question, suggested_times, validate_new_time
 from agent.actions import stage_single_creation
 from agent.field_edit import FIELDS, SUPPORTED, NAMED_DEADLINE, explicit_field_label, field_value, parse_field_changes, split_edit_answer
 from agent.actions import _stage_scoped_sessions, _stage_session_fields
+from agent import undo as _undo
 from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent import understand as _understand
 from agent import navigation as _navigation
@@ -67,6 +68,7 @@ from agent import time_suggest as _time_suggest
 from services.todo_details import extract_details
 from agent.daily_range import day_text
 from agent.actions import _object_particle
+from agent import repeat_phrases
 def _str(description):
     return {'type':'string','description':description}
 def _integer(description):
@@ -296,6 +298,10 @@ def _plain_repeat_title(title):
 
 def _repeat_question(ctx):
     d = ctx.repeat_draft
+    if d.get('repeat_phrase') and d.get('title'):
+        asked = _repeat_phrase_question(ctx, d)
+        if asked is not None:
+            return asked
     if not d.get('title'):
         q = '등록할 일정의 제목은 뭐야?'
     elif d.get('needs_domain') and not d.get('domain'):
@@ -330,11 +336,56 @@ def _repeat_question(ctx):
         question=q,
         draft=dict(d)
     )
+def _repeat_days(d):
+    days = _repeat_dates(d['start_date'], d['end_date'])
+    if d.get('weekdays'):
+        days = [day for day in days if date.fromisoformat(day).weekday() in d['weekdays']]
+    return days
+
+
+def _repeat_phrase_question(ctx, d):
+    """Questions for a repeat read by repeat_phrases: until when, then what time (free on every day)."""
+    title = d['title']
+    label = repeat_phrases.weekday_label(d.get('weekdays'))
+    if not d.get('end_date'):
+        d['end_choices'] = repeat_phrases.end_choices(d['start_date'])
+        q = (f"‘{title}’{_object_particle(title)} {label} 언제까지 할까요? "
+             '아래에서 고르거나 날짜를 말해 주세요. 예: 12월 31일까지')
+    elif not d.get('time'):
+        d.pop('end_choices', None)
+        days = _repeat_days(d)
+        minutes = int(d.get('minutes') or 60)
+        today, now = _now_date().isoformat(), korea_now().strftime('%H:%M')
+
+        def free(clock):
+            # Today only counts when the clock is still ahead; a past start is skipped when staging.
+            ahead = [day for day in days if day > today or clock > now]
+            return bool(ahead) and all(session_valid(day, clock, minutes, '', '')[0] and
+                                       not session_collision(day, clock, minutes, '', None)[0] for day in ahead)
+        picked = (['19:00'] if days and free('19:00') else []) + (_clock_choices(days[0], minutes, '19:00', free) if days else [])
+        d['time_choices'] = sorted(picked[:3])
+        listed = ', '.join(d['time_choices'])
+        q = (f"‘{title}’{_object_particle(title)} {label} 몇 시에 시작할까요?"
+             + (f' 모든 날 비어 있는 시간: {listed}.' if listed else '') + ' 예: 오후 7시, 또는 오후 1시부터 3시까지')
+    else:
+        d.pop('end_choices', None)
+        if not d.get('minutes'):
+            d['minutes'], d['minutes_assumed'] = 60, True
+        return None
+    ctx.draft_question = q
+    return _reply(ctx, 'needs_information', q, question=q, draft=dict(d))
+
+
 def _stage_repeat(ctx):
     """반복 일정 검증 후 사용자 승인 대기 상태로 전환한다."""
     d = ctx.repeat_draft
     d.pop('time_choices', None)
-    days = _repeat_dates(d['start_date'], d['end_date'])
+    days = _repeat_days(d)
+    if not days:
+        d.pop('end_date', None)
+        return _reply(ctx, 'needs_information',
+                      f"그 기간에는 {repeat_phrases.weekday_label(d.get('weekdays'))} 해당하는 날이 없어요. "
+                      '언제까지 할지 다시 말해 주세요.')
     t = _time(d['time'])
     minutes = _int(d['minutes'], '소요 시간', 1, 1440)
     # 한국 현재 시각을 기준으로 과거 회차와 미래 회차 구분
@@ -355,8 +406,8 @@ def _stage_repeat(ctx):
         d.pop('end_date', None)
         d.pop('skip_past_confirmed', None)
         return _repeat_question(ctx)
-    # 지난 회차를 제외하기 전에 사용자 동의 받기
-    if past_days and not d.get('skip_past_confirmed'):
+    # 지난 회차를 제외하기 전에 사용자 동의 받기 ('매일 7시 운동'처럼 시작일을 말하지 않았으면 그냥 다음 회차부터)
+    if past_days and not d.get('skip_past_confirmed') and not d.get('auto_start'):
         d['awaiting_skip_past'] = True
         q = (
             f"{past_days[0]}부터 {past_days[-1]}까지 "
@@ -416,6 +467,10 @@ def _stage_repeat(ctx):
     }
     if d.get('allow_overlap'):
         args['allow_overlap'] = True
+    if d.get('weekdays'):
+        args['weekdays'] = list(d['weekdays'])
+    if d.get('minutes_assumed'):
+        args['minutes_assumed'] = True
     if d.get('existing_todo_id'):
         todo = _todo(d['existing_todo_id'])
         args['todo_id'] = todo['id']
@@ -607,6 +662,20 @@ def _repeat_turn(raw,ctx):
     if re.fullmatch(r'\s*(?:아니|아니요|매일은\s*아니야)\s*[.!]?\s*',raw) and not d.get('repeat_daily'):
         ctx.repeat_draft=None
         return _reply(ctx,'needs_information','그럼 어느 날짜에 운동할지 알려줄래? 매일이 아닌 일정은 날짜를 지정해 줘.')
+    if d.get('repeat_phrase') and not d.get('end_date'):
+        last = repeat_phrases.end_from_answer(raw, d['start_date'])
+        if last:
+            d['end_date'] = last
+            return _repeat_question(ctx)
+    if d.get('repeat_phrase') and not d.get('time'):
+        clock, _assumed = repeat_phrases.clock_of(raw)
+        if clock:
+            d['time'] = clock
+            if d['auto_start'] and d['start_date'] == _now_date().isoformat() and clock <= korea_now().strftime('%H:%M'):
+                d['start_date'] = (_now_date() + timedelta(days=1)).isoformat()
+            if not _repeat_span(raw, d) and _user_evidence(raw)['minutes_value']:
+                d['minutes'] = _user_evidence(raw)['minutes_value']
+            return _repeat_question(ctx)
     d['title']=_user_title(raw,d.get('title',''))
     r=_user_range(raw)
     if r:
@@ -2170,7 +2239,7 @@ def _creation_conflict_turn(text, ctx, state):
         question = (f"{label}{_object_particle(old['title'] if moving else args['title'])} 몇 시로 바꿀까요? "
                     '아래 시간을 누르거나 직접 말해 주세요.')
         if state['choices']:
-            question += ' 겹치지 않는 시간: ' + ', '.join(state['choices'])
+            question += ' 겹치지 않는 시간: ' + choice_notes(args, state, state['choices'], moving=moving)
         else:
             question += ' 이날은 겹치지 않는 빈 시간이 없어요.'
         ctx.draft_question = question
@@ -2224,6 +2293,42 @@ def _todo_slots(ctx, todo, *, mode=None):
 
 
 _END_FIX = re.compile(r'까지|라고|이라고|끝(?:나|내|은|는|시간|시각)')
+
+
+_REPEAT_FIX = re.compile(r'.{0,20}?(?:으로|로)\s*(?:해\s*(?:줘|주세요)?|바꿔\s*(?:줘|주세요)?|할게|하자|할래)[.!]?')
+
+
+def _pending_repeat_fix(text, ctx):
+    """'1시간 반으로 해줘', '저녁 8시로 바꿔줘' right after a repeat proposal: the same repeat, a new proposal."""
+    pending = ctx.pending
+    if not pending or pending['action'] != 'create_recurring_todo' or not _REPEAT_FIX.fullmatch(text):
+        return None
+    evidence = _user_evidence(text)
+    clock, _assumed = repeat_phrases.clock_of(text) if evidence['time'] else ('', False)
+    span = _understand.time_span(text)
+    if not (clock or span or evidence['minutes_value']) or evidence['date']:
+        return None
+    a = pending['args']
+    d = {'title': a['title'], 'domain': a['domain'], 'start_date': a['start_date'], 'end_date': a['end_date'],
+         'time': a['time'], 'minutes': a['minutes'], 'location': a.get('location', ''), 'repeat_daily': True,
+         'repeat_phrase': True, 'auto_start': True}
+    if a.get('weekdays'):
+        d['weekdays'] = list(a['weekdays'])
+    if span:
+        d['time'], d['minutes'] = span
+    else:
+        if clock:
+            d['time'] = clock
+        if evidence['minutes_value']:
+            d['minutes'] = evidence['minutes_value']
+        elif a.get('minutes_assumed') and not clock:
+            return None
+        elif a.get('minutes_assumed'):
+            d['minutes_assumed'] = True
+    ctx.messages.append({'role': 'user', 'content': text})
+    ctx.pending = None
+    ctx.repeat_draft = d
+    return _repeat_question(ctx)
 
 
 def _pending_move_fix(text, ctx):
@@ -2321,12 +2426,45 @@ def _slot_turn(text, ctx):
 
 
 def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
+    """One turn. In undo mode (6단계) a small change is saved at once and can be undone with '되돌려줘'."""
+    if not getattr(ctx, 'undo_mode', False):
+        return _turn_v26(raw, ctx, client=client, registration_value=registration_value)
+    text = (raw or '').strip()
+    if not registration_value and _undo.ASKED.fullmatch(text):
+        ctx.messages.append({'role': 'user', 'content': text})
+        try:
+            return _reply(ctx, 'undone', _undo.undo_last(ctx))
+        except AgentError as exc:
+            return _reply(ctx, 'error', str(exc))
+    result = _turn_v26(raw, ctx, client=client, registration_value=registration_value)
+    status = (result or {}).get('status')
+    if status == 'committed' and not result.get('undo'):
+        ctx.last_change = None  # an approved change came after it: only the last change can be undone
+    return _save_small_change(ctx, result)
+
+
+def _save_small_change(ctx, result):
+    """Undo mode: a small proposal is saved now (same checks as 승인) instead of waiting for 승인."""
+    if (not getattr(ctx, 'undo_mode', False) or (result or {}).get('status') != 'awaiting_user_approval'
+            or not _undo.instant(ctx.pending) or ctx.repeat_draft):
+        return result
+    try:
+        result, _rec = _undo.save_now(ctx)
+    except (AgentError, sqlite3.Error, ValueError, TypeError) as exc:
+        clear_work(ctx)
+        return _reply(ctx, 'error', str(exc))
+    print('AI > ' + result['message'])
+    ctx.messages.append({'role': 'assistant', 'content': result['message']})
+    return result
+
+
+def _turn_v26(raw, ctx, *, client=None, registration_value=False):
     """One chat turn. Sub-tasks and a note written into a registration sentence
     ("... 등록해줘. 세부 할 일: 기획, 개발 / 노트: 내용") ride along with the TODO proposal."""
     text = raw.strip()
     ctx.understand_tried = False
     if text and not registration_value:
-        suggested = _pending_move_fix(text, ctx) or _slot_turn(text, ctx)
+        suggested = _pending_move_fix(text, ctx) or _pending_repeat_fix(text, ctx) or _slot_turn(text, ctx)
         if suggested is not None:
             return suggested
     screen_day = None if registration_value else _navigation.navigation_day(text)
@@ -2338,6 +2476,24 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
         # '지금 뭐부터 하면 좋을까?': the same three as the top of the 일정 screen, chosen by code.
         ctx.messages.append({'role': 'user', 'content': text})
         return _reply(ctx, 'answered', recommend_text())
+    if text and not registration_value and not (active_operation(ctx) or ctx.read_draft or ctx.understand_draft):
+        # '매일 저녁 7시 운동 20일까지', '월수금 9시 수업': a new repeat schedule, read by code (4단계).
+        now = korea_now()
+        reading = repeat_phrases.read_repeat(text, now.date(), now.strftime('%H:%M'))
+        try:
+            ranged = reading and _user_range(text)  # '12월 17일 ~ 12월 18일 …' keeps its own path
+        except AgentError:
+            ranged = True
+        if reading and not ranged:
+            ctx.last_user_text = text
+            ctx.messages.append({'role': 'user', 'content': text})
+            _repeat_span(text, reading)
+            ctx.repeat_draft = reading
+            try:
+                return _repeat_question(ctx)
+            except (AgentError, ValueError, TypeError) as exc:
+                ctx.repeat_draft = None
+                return _reply(ctx, 'needs_information', str(exc))
     # A generic edit starts with the actual day's sessions. Don't let a model
     # reinterpret this request or consume it as the answer to a different draft.
     opening = _OPEN_DAY_EDIT.fullmatch(text) if not registration_value else None
@@ -2389,13 +2545,42 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
         ctx.creation_details = None
     elif details and not (ctx.draft or ctx.repeat_draft):
         ctx.creation_details = None  # the request went elsewhere or was cancelled
+    return _midnight_note(text, ctx, result) if not registration_value else result
+
+
+_DAY_WORDS = re.compile(r'오늘|내일|모레')
+
+
+def _midnight_note(text, ctx, result):
+    """00:00–04:00, '내일 …': say which day '오늘'/'내일' is before the proposal or question (B단계).
+
+    The words keep their calendar meaning (after midnight '오늘' is the new day); the note only makes it visible."""
+    now = korea_now()
+    said = _DAY_WORDS.search(text or '')
+    if not said or now.hour >= 4 or not result or result.get('status') not in ('awaiting_user_approval', 'needs_information'):
+        return result
+    today = now.date()
+    note = f'자정이 지나 오늘은 {day_text(today)}이에요.'
+    word = said.group()
+    if word != '오늘':
+        gap = {'내일': 1, '모레': 2}[word]
+        note = f"자정이 지나 오늘은 {day_text(today)}이고, 말씀하신 ‘{word}’{'은' if word == '내일' else '는'} {day_text(today + timedelta(days=gap))}이에요."
+    if result['status'] == 'awaiting_user_approval' and ctx.pending and not ctx.pending['summary'].startswith('자정이'):
+        ctx.pending['summary'] = note + '\n\n' + ctx.pending['summary']
+        for key in ('summary', 'pending'):
+            if key in result:
+                result[key] = ctx.pending['summary']
+    elif result['status'] == 'needs_information':
+        for key in ('question', 'message'):
+            if result.get(key) and not result[key].startswith('자정이'):
+                result[key] = note + ' ' + result[key]
     return result
 
 
 def detail_form_turn(ctx, todo_id, items, notes):
     """Rows typed into the sub-task form shown after a registration; staged for approval."""
     try:
-        return form_turn(ctx, todo_id, items, notes, _reply)
+        return _save_small_change(ctx, form_turn(ctx, todo_id, items, notes, _reply))
     except (AgentError, ValueError, sqlite3.Error) as exc:
         return _reply(ctx, 'needs_information', str(exc))
 
@@ -2524,6 +2709,10 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
     delete_request = re.sub(r'^아니(?:요)?\s*[,，]\s*', '', text)
     if intent == Intent.DELETE:
         day_request = _DAY_SESSION_DELETE.fullmatch(delete_request)
+        if day_request and ctx.pending and ctx.pending['action'] == 'delete_todo' and re.search(r'회차\s*만', text):
+            # '졸업작품제작 삭제' → '오늘 회차만 삭제해줘' narrows that TODO's delete to the day;
+            # it must not become every session of the day (12-15: other TODOs were included).
+            day_request = None
         selected_request = field.get('kind') == 'session' and _SELECTED_DELETE.fullmatch(delete_request)
         if day_request or selected_request:
             # A new delete supersedes the edit, including any unapproved changes.

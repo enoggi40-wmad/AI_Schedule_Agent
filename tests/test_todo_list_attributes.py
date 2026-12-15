@@ -1,4 +1,6 @@
 """Saved TODO attribute edits through Streamlit and the shared approval transaction."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from datetime import time, timedelta
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ from agent import todo_editor as editor
 from agent.daily_range import day_text
 from agent.readers import AgentError
 from database.connection import db, korea_now
+from tests.todo_list_helpers import approve, cancel, open_todo
 
 
 class ListAttributes(unittest.TestCase):
@@ -54,8 +57,10 @@ class ListAttributes(unittest.TestCase):
     def test_info_preview_cancel_approve_and_reopen(self):
         app = self.app()
         original = self.snapshot()
-        save = 'FormSubmitter:todo_41_form-저장'
+        # 12-14 list screen: the panel opens on 보기; 수정 → '할 일 정보' shows the form, submitted with 변경 확인.
+        save = 'FormSubmitter:todo_41_form-변경 확인'
         def fill():
+            open_todo(app, 41, section='할 일 정보')
             app.text_area(key='todo_41_content').set_value('자료 검토')
             app.text_input(key='todo_41_project').set_value('졸업')
             app.text_input(key='todo_41_location').set_value('교실')
@@ -69,21 +74,21 @@ class ListAttributes(unittest.TestCase):
             self.assertIn('16:25', app.warning[-1].value)
             self.assertEqual(self.snapshot(), original)
         fill()
-        app.button(key='todo_41_edit_no').click().run()
+        cancel(app, 41)
         self.assertEqual(self.snapshot(), original)
         fill()
-        app.button(key='todo_41_edit_yes').click().run()
+        approve(app, 41)
         self.assertFalse(app.exception)
         expected = original[0][0] | dict(content='자료 검토', project='졸업', location='교실', minutes=50,
             start_time='09:05', deadline=self.day(5), deadline_time='16:25', fixed='1')
         self.assertEqual(self.snapshot(), [[expected, *original[0][1:]], original[1]])
-        self.assertEqual(self.app().text_input(key='todo_41_project').value, '졸업')
+        self.assertEqual(open_todo(self.app(), 41, section='할 일 정보').text_input(key='todo_41_project').value, '졸업')
 
     def test_ui_selects_and_changes_one_session(self):
         before = self.snapshot()
-        app = self.app()
-        app.radio(key='todo_41_section').set_value('수행 일정').run()
-        self.assertIsNone(app.selectbox(key='todo_41_schedule_pick').value)
+        app = open_todo(self.app(), 41, section='수행 일정')
+        # 12-14: the picker starts on the nearest upcoming session (61) instead of empty.
+        self.assertEqual(app.selectbox(key='todo_41_schedule_pick').value, 61)
         app.selectbox(key='todo_41_schedule_pick').select(62).run()
         base = 'todo_41_schedule_62'
         app.date_input(key=base+'_date').set_value(self.first + timedelta(days=4))
@@ -91,28 +96,28 @@ class ListAttributes(unittest.TestCase):
         app.number_input(key=base+'_minutes').set_value(75)
         app.text_input(key=base+'_location').set_value('강의실')
         app.checkbox(key=base+'_fixed').check()
-        app.button(key='FormSubmitter:'+base+'-회차 변경 제안').click().run()
+        app.button(key='FormSubmitter:'+base+'-변경 확인').click().run()
         self.assertFalse(app.exception)
         # Session 62 is the one a day after the first, at 10:00; the screen names it by date and time, not by ID.
         from agent.actions import _day_word
         self.assertIn(f"‘작품’을 {_day_word(self.day(1))} 10:00", app.warning[-1].value)
         self.assertNotIn('62', app.warning[-1].value.replace(self.day(1), '').replace(self.day(4), ''))
         self.assertEqual(self.snapshot(), before)
-        app.button(key='todo_41_edit_yes').click().run()
+        approve(app, 41)
         expected = before[1][1] | dict(work_date=self.day(4), start_time='18:15', minutes=75, location='강의실', fixed=1)
         self.assertEqual(self.snapshot(), [before[0], [before[1][0], expected, *before[1][2:]]])
 
     def test_ui_range_shrink_extend_and_preserve_inner_exceptions(self):
-        app = self.app()
+        app = open_todo(self.app(), 41)
         self.assertNotIn('반복 기간', app.radio(key='todo_41_section').options)
-        app.radio(key='todo_42_section').set_value('반복 기간').run()
+        open_todo(app, 42, section='반복 기간')
         before = self.snapshot()
         app.date_input(key='todo_42_schedule_last').set_value(self.first + timedelta(days=3))
         app.button(key='FormSubmitter:todo_42_schedule_range-반복 기간 변경 제안').click().run()
         self.assertFalse(app.exception)
         self.assertIn(f"더해요 · {day_text(self.day(3))} 10:00", app.warning[-1].value)
         self.assertEqual(self.snapshot(), before)
-        app.button(key='todo_42_edit_yes').click().run()
+        approve(app, 42)
         rows = editor.schedule_rows(42)
         self.assertEqual(rows[:-1], before[1][2:])
         self.assertEqual([r['work_date'] for r in rows], [self.day(n) for n in (0, 2, 3)])
@@ -233,10 +238,14 @@ class ListAttributes(unittest.TestCase):
     def test_legacy_empty_values_and_deadline_validation(self):
         with db:
             db.execute("UPDATE todo SET deadline='날짜 미정', content=NULL, start_time='10:00:00' WHERE id=41")
-        app = self.app()
+        app = open_todo(self.app(), 41, section='할 일 정보')
         before = self.todo()
         app.text_area(key='todo_41_notes').set_value('새 메모')
-        app.button(key='FormSubmitter:todo_41_form-저장').click().run()
+        app.button(key='FormSubmitter:todo_41_form-변경 확인').click().run()
+        self.assertFalse(app.exception)
+        # 12-14: every list edit, a note too, is shown for approval first; old values stay until then.
+        self.assertEqual(self.todo(), before)
+        approve(app, 41)
         self.assertFalse(app.exception)
         self.assertEqual(self.todo(), before | {'notes': '새 메모'})
         with self.assertRaisesRegex(AgentError, '마감일'):

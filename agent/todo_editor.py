@@ -9,6 +9,7 @@ import sqlite3
 from agent.actions import (AgentContextV26, _audit, _clean_todo_changes, _commit_pending, _stage, _stage_scoped_sessions,
                            _stage_session_fields, _stage_simple_todo, _stage_todo_edit, stage_selected_session)
 from agent.daily_range import day_text, plan_range, session_text
+from agent import undo as _undo
 from agent.readers import AgentError, _date, _int, _session, _snapshot, _time
 from database.connection import DB_LOCK, STATES, db
 from services.legacy import session_rows
@@ -142,6 +143,30 @@ def propose_session_delete(todo_snapshot, session_snapshot):
 def confirm(ctx):
     with DB_LOCK:
         return _apply(ctx)
+
+
+def is_small(ctx):
+    """6단계: True when this list-screen proposal is saved at once (then 되돌리기) instead of waiting for 승인."""
+    return _undo.instant(ctx.pending)
+
+
+def save_now(ctx):
+    """Save a small list-screen change at once; returns (message, record for 되돌리기)."""
+    try:
+        with DB_LOCK:
+            result, rec = _undo.save_now(ctx)
+    except (AgentError, sqlite3.Error, ValueError, TypeError) as exc:
+        _audit('todo_list_error', error=str(exc))
+        raise AgentError(str(exc)) from exc
+    _audit('todo_list_commit', result=result)
+    if result.get('status') != 'committed':
+        raise AgentError(result.get('message') or '변경을 적용하지 못했어.')
+    return result['message'].replace('\n\n' + _undo.HINT, ''), rec
+
+
+def undo(owner):
+    """Undo owner.last_change (owner: the app's chat context, shared so only the last change can be undone)."""
+    return _undo.undo_last(owner)
 
 
 def prepare_session_time(todo_snapshot, session_snapshot, start_time):

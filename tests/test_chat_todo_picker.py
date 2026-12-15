@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from datetime import date, datetime, time, timezone
 from io import StringIO
 import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from pathlib import Path
 import sys
 import unittest

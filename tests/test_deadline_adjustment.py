@@ -187,14 +187,17 @@ class Deadlines(unittest.TestCase):
         self.assertTrue(any('함께 옮겨' in m.value and 'ID' not in m.value for m in app.markdown))
         next(b for b in app.button if b.label == '취소').click().run()
         self.assertEqual(snapshot(), self.before)
+        from tests.todo_list_helpers import approve, cancel, open_todo
         app.sidebar.radio[0].set_value('📋 할 일 목록').run()
         for decision in ('no', 'yes'):
+            # 12-14 list screen: 수정 → 할 일 정보 → 변경 확인 → review card (승인 / 취소).
+            open_todo(app, 1, section='할 일 정보')
             app.date_input(key='todo_1_deadline').set_value(date(2026, 12, 13))
-            app.button(key='FormSubmitter:todo_1_form-저장').click().run()
+            app.button(key='FormSubmitter:todo_1_form-변경 확인').click().run()
             self.assertFalse(app.exception)
             self.assertTrue(any('함께 옮겨' in w.value and 'ID' not in w.value for w in app.warning))
             self.assertEqual(snapshot(), self.before)
-            app.button(key='todo_1_edit_' + decision).click().run()
+            (approve if decision == 'yes' else cancel)(app, 1)
             self.assertFalse(app.exception)
             if decision == 'no':
                 self.assertEqual(snapshot(), self.before)

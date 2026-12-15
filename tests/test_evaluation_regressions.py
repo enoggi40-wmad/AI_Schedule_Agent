@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from datetime import timedelta
 import io
 import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -174,7 +175,7 @@ def main():
     wrongly_classified = lambda _: {"tool_calls": [{"function": {
         "name": "create_todo", "arguments": {"title": "데이터베이스 수업", "domain": "Lifestyle"}}}]}
     result = turn(request, ctx, wrongly_classified)
-    assert result["status"] == "awaiting_user_approval" and "14:00~14:50" in ctx.pending["summary"], result
+    assert result["status"] == "awaiting_user_approval" and "14:00–14:50" in ctx.pending["summary"], result
     assert ctx.pending["args"]["domain"] == "Class Study"
     assert turn("Lifestyle로 변경해줘", ctx)["status"] == "awaiting_user_approval"
     assert ctx.pending["args"]["domain"] == "Lifestyle"
@@ -249,7 +250,7 @@ def main():
             assert ctx.repeat_draft is None and ctx.pending is None and snapshot(db) == initial
         assert "얼마나" in result["question"]
         result = turn("1시간", ctx)
-        assert result["status"] == "awaiting_user_approval" and "16:00~17:00" in result["summary"]
+        assert result["status"] == "awaiting_user_approval" and "16:00–17:00" in result["summary"]
         assert ctx.draft is None and ctx.pending["args"]["domain"] == "Careers" and snapshot(db) == initial
         assert turn("응", ctx)["status"] == "committed"
         assert verify_database(initial, snapshot(db), dict(

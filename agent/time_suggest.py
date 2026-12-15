@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 import re
 
 from agent.navigation import WEEKDAYS, full_label
-from database.connection import korea_now
+from database.connection import db, korea_now
 from services.legacy import session_collision, session_valid
 
 DEFAULT_MINUTES = 60
@@ -67,7 +67,7 @@ def picked(text, slots):
     """The slot a reply chooses: its button label, '2번', '두 번째'."""
     text = text.strip()
     for slot in slots:
-        if text in (slot['label'], slot['label'].replace('~', ' ~ ')):
+        if text in (slot['label'], slot['label'].replace('–', '~'), slot['label'].replace('–', ' ~ ')):
             return slot
     match = _ORDINAL.fullmatch(text)
     if match:
@@ -120,6 +120,32 @@ def _windows(meal, minutes):
     return [(m, True) for m in starts if clear(m)], [(m, False) for m in starts if not clear(m)]
 
 
+def _neighbors(when, todo_id=None):
+    """[(start, end, title)] of the sessions on one day, in minutes from 00:00 (B단계)."""
+    rows = db.execute('SELECT s.start_time, s.minutes, t.title FROM work_sessions s JOIN todo t ON t.id=s.todo_id '
+                      "WHERE s.work_date=? AND COALESCE(t.canceled,0)=0 AND (? IS NULL OR s.todo_id != ?) "
+                      'ORDER BY s.start_time', (when, todo_id, todo_id)).fetchall()
+    found = []
+    for row in rows:
+        try:
+            start = _minute(row['start_time'])
+        except (TypeError, ValueError):
+            continue
+        found.append((start, start + int(row['minutes'] or 0), row['title']))
+    return found
+
+
+def neighbor_note(start, minutes, neighbors):
+    """'‘수학 공부’ 끝나고 바로예요' / '‘저녁’ 전에 끝나요' when the slot touches a saved session."""
+    for s, e, title in neighbors:
+        if e == start:
+            return f'‘{title}’ 끝나고 바로예요'
+    for s, e, title in neighbors:
+        if start + minutes == s:
+            return f'‘{title}’ 전에 끝나요'
+    return ''
+
+
 def find_slots(minutes=None, *, deadline='', deadline_time='', day='', meal=None, mode=None,
                shown=(), location='', todo_id=None, limit=LIMIT):
     """Up to three free slots as dicts: date, time, minutes, label, reason."""
@@ -147,8 +173,14 @@ def find_slots(minutes=None, *, deadline='', deadline_time='', day='', meal=None
 
     days = _days(day, mode, shown, deadline)
     by_day = []
+    near = {}
     for d in days:
         good = [m for m, _ in preferred if free(d, m)]
+        near[d] = _neighbors(d.isoformat(), todo_id)
+        if mode not in ('later', 'earlier'):
+            # B단계: a time right before or after a saved session comes first that day.
+            touching = {e for _s, e, _t in near[d]} | {s - minutes for s, _e, _t in near[d]}
+            good = [m for m in good if m in touching] + [m for m in good if m not in touching]
         if not good and meal:
             good = [m for m, _ in fallback if free(d, m)][:1]
             if good:
@@ -178,12 +210,20 @@ def find_slots(minutes=None, *, deadline='', deadline_time='', day='', meal=None
                 if all(p[0] != d or abs(p[1] - m) >= (60 if meal else 120) for p in picks):
                     picks.append((d, m, inside))
     picks.sort(key=lambda p: (p[0], p[1]))
+    last_day = days[-1] if days and deadline else None
     slots = []
     for index, (d, m, inside) in enumerate(picks):
         when = d.isoformat()
+        reason = _reason(index, d, m, inside, meal, mode, deadline)
+        note = neighbor_note(m, minutes, near.get(d, ()))
+        if note and not meal and mode not in ('later', 'earlier', 'weekend') and not (deadline and index == 0):
+            reason = note
+        elif not meal and mode is None and last_day == d and index == len(picks) - 1 and index:
+            due = date.fromisoformat(deadline)
+            reason = f'마감({due.month}월 {due.day}일) 전 마지막 빈 날이에요'
         slots.append({'date': when, 'time': clock(m), 'minutes': minutes,
-                      'label': f'{full_label(when)} {clock(m)}~{clock(m + minutes)}',
-                      'reason': _reason(index, d, m, inside, meal, mode, deadline)})
+                      'label': f'{full_label(when)} {clock(m)}–{clock(m + minutes)}',
+                      'reason': reason})
     return slots
 
 

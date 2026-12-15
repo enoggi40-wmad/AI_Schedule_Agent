@@ -50,6 +50,8 @@ class AgentContextV26:
     detail_todo_id: int | None = None
     detail_selection: dict | None = None
     detail_offer: int | None = None
+    undo_mode: bool = False  # 6단계: small changes save at once and can be undone (the app's chat sets this)
+    last_change: dict | None = None  # what the last instant save changed (agent/undo.py)
     # Sub-tasks and a note written into a registration sentence, kept until the TODO is proposed.
     creation_details: dict | None = None
     understand_draft: dict | None = None  # a question the stage-2 reader asked (agent/understand.py)
@@ -85,6 +87,42 @@ def _day_word(value):
     """'오늘', '내일', '어제', '모레' or '12월 11일(금)'."""
     gap = (date.fromisoformat(value) - korea_now().date()).days
     return {-1: '어제', 0: '오늘', 1: '내일', 2: '모레'}.get(gap) or day_text(value)
+
+
+def _iso_day(value):
+    try:
+        date.fromisoformat(str(value))
+        return True
+    except ValueError:
+        return False
+
+
+def crosses_midnight(args):
+    start = datetime.fromisoformat(f"{args['date']}T{args['time']}")
+    return (start + timedelta(minutes=int(args['minutes']))).date() != start.date()
+
+
+def creation_sentence(args):
+    """'‘영어 공부’를 오늘 12월 15일(화) 23:00부터 다음 날 12월 16일(수) 01:00까지(2시간) 추가할까요?'"""
+    title = args['title']
+    obj = f"‘{title}’{_object_particle(title)}"
+    if not (args.get('date') and args.get('time') and args.get('minutes')):
+        length = f" (예상 {length_text(args['minutes'])})" if args.get('minutes') else ''
+        when = f" {_day_label(args['date'])}에" if args.get('date') else ''
+        return f"{obj}{when} 할 일로 추가할까요? 시간은 아직 정하지 않았어요.{length}"
+    start = datetime.fromisoformat(f"{args['date']}T{args['time']}")
+    end = start + timedelta(minutes=int(args['minutes']))
+    length = length_text(args['minutes'])
+    if end.date() != start.date():
+        return (f"{obj} {_day_label(args['date'])} {args['time']}부터 다음 날 {day_text(end.date())} "
+                f"{end:%H:%M}까지({length}) 추가할까요?")
+    return f"{obj} {_day_label(args['date'])} {args['time']}–{end:%H:%M}({length}) 추가할까요?"
+
+
+def _day_label(value):
+    """'오늘 12월 15일(화)', '내일 12월 16일(수)', '12월 18일(금)'."""
+    word = _day_word(value)
+    return f'{word} {day_text(value)}' if word in ('오늘', '내일', '모레', '어제') else word
 
 
 def length_text(minutes):
@@ -159,34 +197,39 @@ def _change_summary(action, args, rows=None):
         # '12월 17일(목)부터 12월 18일(금)까지 매일 13:00–23:00(10시간)': no ISO dates, no two '~'
         # on one line (the chat draws them as a strikethrough).
         first = {'work_date': args['start_date'], 'start_time': args['time'], 'minutes': args['minutes']}
+        from agent.repeat_phrases import weekday_label
         days = (day_text(args['start_date']) if args['start_date'] == args['end_date']
-                else f"{day_text(args['start_date'])}부터 {day_text(args['end_date'])}까지 매일")
+                else f"{day_text(args['start_date'])}부터 {day_text(args['end_date'])}까지 "
+                     f"{weekday_label(args.get('weekdays'))}")
         when = (f"{days} {format_session_interval(first).replace('~', '–')}"
                 f"({length_text(args['minutes'])}), 총 {len(args['dates'])}번")
         if action == 'create_recurring_sessions':
             title = db.execute('SELECT title FROM todo WHERE id=?', (args['todo_id'],)).fetchone()[0]
             return f"‘{title}’에 {when} 일정을 더할까요?"
         from services.plain_text import domain_label
-        return (f"‘{args['title']}’{_object_particle(args['title'])} {when} 추가할까요?"
+        if args.get('minutes_assumed'):
+            note = '\n\n얼마나 할지 말하지 않아서 1시간으로 잡았어요. 다르면 "1시간 반으로 해줘"처럼 말해 주세요.'
+        else:
+            note = ''
+        return (f"‘{args['title']}’{_object_particle(args['title'])} {when} 추가할까요?{note}"
                 f"\n\n분류: {domain_label(args['domain'])}"
                 + (f"\n\n장소: {args['location']}" if args.get('location') else '')
                 + ''.join('\n\n' + line for line in creation_detail_lines(args)))
     if action == 'create_todo':
-        when = ' / 시간 미정'
-        if args.get('date'):
-            start = datetime.fromisoformat(f"{args['date']}T{args['time']}")
-            end = start + timedelta(minutes=args['minutes'])
-            end_label = end.strftime('%H:%M' if end.date() == start.date() else '%Y-%m-%d %H:%M')
-            when = f" / {args['date']} {args['time']}~{end_label} / {args['minutes']}분"
-        elif args.get('minutes'):
-            when += f" / {args['minutes']}분"
-        details = [f"TODO 등록: {args['title']} ({args['domain']}){when}"]
-        for key, label in (('deadline', '마감일'), ('deadline_time', '마감 시각'), ('location', '장소'),
-                           ('project', '프로젝트'), ('content', '내용')):
+        from services.plain_text import domain_label
+        title = args['title']
+        details = [creation_sentence(args)]
+        if args.get('date') and args.get('time') and args.get('minutes') and crosses_midnight(args):
+            details.append('자정을 넘겨서 끝은 다음 날이에요.')
+        details.append(f"분류: {domain_label(args['domain'])}")
+        if args.get('deadline'):
+            due = day_text(args['deadline']) if _iso_day(args['deadline']) else args['deadline']
+            details.append(f"마감: {due}" + (f" {args['deadline_time']}" if args.get('deadline_time') else ''))
+        for key, label in (('location', '장소'), ('project', '프로젝트'), ('content', '내용')):
             if args.get(key):
-                details.append(f"{label} · {args[key]}")
+                details.append(f"{label}: {args[key]}")
         if args.get('fixed'):
-            details.append('고정 일정')
+            details.append('고정 일정 (다른 일정 때문에 옮기지 않아요)')
         details.extend(creation_detail_lines(args))
         return '\n\n'.join(details)
     if action == 'update_todo':
@@ -195,8 +238,13 @@ def _change_summary(action, args, rows=None):
             labels = {'deadline': '마감일', 'deadline_time': '마감 시각'}
             return f"{old['title']} (TODO ID:{old['id']}) · " + ', '.join(
                 f"{labels.get(k, k)} {old[k] or '없음'} → {v or '없음'}" for k, v in args['changes'].items())
-        diffs = [f"{k}: {old[k] if old else '?'} → {v}" for k,v in args['changes'].items()]
-        return f"TODO {args['todo_id']}번 수정: " + '; '.join(diffs)
+        labels = {'title': '제목', 'domain': '분류', 'progress': '진행 상태', 'minutes': '소요 시간',
+                  'location': '장소', 'project': '프로젝트', 'content': '내용', 'notes': '노트', 'fixed': '고정',
+                  'start_time': '기본 시작 시각', 'schedule_date': '계획 시작일', 'daily_minutes': '하루 목표 시간'}
+        diffs = [f"{labels.get(k, k)}: {(old[k] if old else '') or '없음'} → {v if v not in ('', None) else '없음'}"
+                 for k, v in args['changes'].items()]
+        name = f"‘{old['title']}’" if old else '이 할 일'
+        return f"{name}의 " + ', '.join(diffs) + '로 바꿀까요?'
     return f'{action}: '+json.dumps(args,ensure_ascii=False)
 
 
@@ -890,8 +938,8 @@ def stage_single_creation(args, ctx, *, move=None, previous_move=None, keep=None
         updated = original | {'start_time': move['time']}
         before = format_session_interval(original).replace('~', '–')
         after = format_session_interval(updated).replace('~', '–')
-        summary = (f"‘{original['title']}’ · {original['work_date']} 회차 ID {original['id']}만 이동\n\n"
-                   f"{before} → {after}\n\n{summary}")
+        summary = (f"기존 일정 ‘{original['title']}’({_day_word(original['work_date'])} {before})은 {after}에 하도록 옮기고,"
+                   f"\n\n{summary}")
     if keep:
         summary += (f"\n\n겹치는 일정: ‘{keep['title']}’ {format_session_interval(keep).replace('~', '–')}"
                     " (그대로 둬요. 일정 화면에 ‘일정이 겹쳐요!’가 보여요)")
@@ -1160,7 +1208,7 @@ def _apply_pending(ctx, p):
         elif action=='create_recurring_sessions':
             todo=_todo(a['todo_id'])
             days=a['dates']
-            if not days or len(days)>60 or days != _repeat_dates(a['start_date'],a['end_date']):
+            if not days or len(days)>60 or days != _planned_dates(a):
                 raise AgentError('반복 회차의 날짜 범위가 올바르지 않아.')
             for day in days:
                 ok,why=session_valid(day,a['time'],a['minutes'],todo['deadline'],todo['deadline_time'])
@@ -1172,27 +1220,29 @@ def _apply_pending(ctx, p):
                            (todo['id'],day,a['time'],a['minutes'],a['location']))
             ctx.last_todo_id=todo['id']
             result=(f"‘{todo['title']}’에 {day_text(days[0])}부터 {day_text(days[-1])}까지 "
-                    f"매일 {a['time']} 일정을 {len(days)}번 더했어요. 캘린더 탭에서 확인할 수 있어요.")
+                    f"{_every(a)} {a['time']} 일정을 {len(days)}번 더했어요. 캘린더 탭에서 확인할 수 있어요.")
         elif action == 'edit_daily_range':
             apply_range(_todo(a['todo_id']), a)
             result = f"반복 기간을 {day_text(a['start'])} ~ {day_text(a['end'])}로 바꿨어요."
         elif action=='create_recurring_todo':
             # 한 번의 트랜잭션에서 TODO + 모든 Work Session을 원자적으로 등록한다.
             days = a['dates']
-            if not days or len(days) > 60 or days != _repeat_dates(a['start_date'], a['end_date']):
+            if not days or len(days) > 60 or days != _planned_dates(a):
                 raise AgentError('반복 날짜 범위가 유효하지 않아. 최대 60일이야.')
             validate_creation_schedule(a, days)
             subtasks, notes, detail, complexity = _creation_detail_columns(a)
             cur = db.execute('''INSERT INTO todo(title,content,domain,deadline,periodicity,rhythm,progress,complexity,detail,subtasks,notes,energy,minutes,project,storage,location,start_time,deadline_time,schedule_date,fixed,work_pattern,daily_minutes,weekly_count,pattern_weekdays,duration_mode)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (a['title'],'',a['domain'],'','반복','매일','미진행',complexity,detail,subtasks,notes,'보통',a['minutes'],'','Weekly Timetable',a['location'],a['time'],'','',0,'매일',a['minutes'],0,'','daily'))
+                (a['title'],'',a['domain'],'','반복',_every(a),'미진행',complexity,detail,subtasks,notes,'보통',a['minutes'],'','Weekly Timetable',a['location'],a['time'],'','',0,
+                 '특정 요일' if a.get('weekdays') else '매일',a['minutes'],0,
+                 ''.join('월화수목금토일'[n] for n in a.get('weekdays') or ()),'daily'))
             todo_id=cur.lastrowid
             for day in days:
                 db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
                            (todo_id,day,a['time'],a['minutes'],a['location'],0))
             ctx.last_todo_id=todo_id
             result=(f"‘{a['title']}’{_object_particle(a['title'])} {day_text(days[0])}부터 {day_text(days[-1])}까지 "
-                    f"매일 {a['time']}에 총 {len(days)}번 등록했어요. 캘린더 탭에서 확인할 수 있어요.")
+                    f"{_every(a)} {a['time']}에 총 {len(days)}번 등록했어요. 캘린더 탭에서 확인할 수 있어요.")
         elif action=='create_todo':
             move = p.get('conflict_move')
             if move:
@@ -1346,6 +1396,19 @@ def _tool(name, description, properties=None, required=()):
     return {'type':'function','function':{'name':name,'description':description,
             'parameters':{'type':'object','properties':properties or {},
                           'required':list(required)}}}
+
+def _planned_dates(a):
+    """The dates a repeat proposal covers: every day, or only its weekdays ('월수금')."""
+    days = _repeat_dates(a['start_date'], a['end_date'])
+    if a.get('weekdays'):
+        days = [day for day in days if date.fromisoformat(day).weekday() in a['weekdays']]
+    return days
+
+
+def _every(a):
+    from agent.repeat_phrases import weekday_label
+    return weekday_label(a.get('weekdays'))
+
 
 def _repeat_dates(start, end):
     a,b=_range(start,end)

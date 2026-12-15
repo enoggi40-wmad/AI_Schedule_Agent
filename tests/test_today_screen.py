@@ -1,4 +1,6 @@
 """The 오늘 screen: remaining work first, finished work folded, chat at the bottom, no internal IDs."""
+import os
+os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from contextlib import closing
 from datetime import timedelta
 import os
@@ -145,6 +147,8 @@ def main():
 
             # 5. The TODO list shows titles without the ID column.
             app.sidebar.radio[0].set_value("📋 할 일 목록").run()
+            assert not app.exception, app.exception
+            app.button(key="todo_table").click().run()  # 12-14: the table opens from 표 보기
             assert not app.exception, app.exception
             assert "ID" not in list(app.dataframe[0].value.columns)
             assert not any("TODO ID" in e.label for e in app.expander)

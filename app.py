@@ -3,6 +3,7 @@ Run: streamlit run app.py
 """
 from datetime import date, time
 import html
+import os
 from uuid import uuid4
 
 import pandas as pd
@@ -102,24 +103,27 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [d
 }
 </style>""", unsafe_allow_html=True)
 
+# 6단계: small changes save at once with [되돌리기]. Older screen tests set TODO_AGENT_UNDO=0 to check the 승인 path.
+UNDO_MODE = os.environ.get('TODO_AGENT_UNDO', '1') != '0'
 TODAY, CALENDAR, TODOS = '🎯 일정', '🗓️ 캘린더', '📋 할 일 목록'
 CHAT_RECENT = 6  # messages shown under the day's cards; older ones fold into an expander
 EXAMPLES = ('오늘 일정 보여줘', '내일 오후 7시에 친구랑 저녁 약속 2시간', '지금 뭐부터 하면 좋을까?')
 
 if 'agent_ctx' not in st.session_state:
-    st.session_state.agent_ctx = agent.AgentContextV26(ui_mode='streamlit')
+    st.session_state.agent_ctx = agent.AgentContextV26(ui_mode='streamlit', undo_mode=UNDO_MODE)
 if 'chat_log' not in st.session_state:
     st.session_state.chat_log = []
 
 
 def reset_chat():
-    st.session_state.agent_ctx = agent.AgentContextV26(ui_mode='streamlit')
+    st.session_state.agent_ctx = agent.AgentContextV26(ui_mode='streamlit', undo_mode=UNDO_MODE)
     st.session_state.chat_log = []
     st.session_state.pop('_requested_page', None)
     st.session_state.pop('_button_decision', None)
     st.session_state.pop('_proposal_widget', None)
     st.session_state.pop('_chat_edit_widget', None)
     st.session_state.pop('_chat_edit_answer', None)
+    st.session_state.pop('_undo_click', None)
     st.session_state.active_page = TODAY
 
 
@@ -208,6 +212,14 @@ def detail_offer_form(ctx):
         st.rerun()
 
 
+def undo_button(ctx):
+    """6단계: one press puts the last instantly saved change back."""
+    rec = ctx.last_change
+    if rec:
+        st.button('되돌리기', key=f'undo_{id(rec)}', icon=':material/undo:',
+                  on_click=st.session_state.__setitem__, args=('_undo_click', rec))
+
+
 def queue_edit_answer(token, answer):
     widget = st.session_state.get('_chat_edit_widget')
     if widget and widget[2] == token:
@@ -255,13 +267,15 @@ def chat_edit_controls(ctx):
     if slot_buttons(ctx):
         return
     conflict = (ctx.draft or {}).get('conflict')
-    repeat = ctx.repeat_draft if (ctx.repeat_draft or {}).keys() & {'conflict_session_id', 'time_choices'} else None
+    repeat = (ctx.repeat_draft if (ctx.repeat_draft or {}).keys() & {'conflict_session_id', 'time_choices', 'end_choices'}
+              else None)
     draft = conflict or repeat or ctx.field_edit_draft
     if not draft or ctx.pending:
         st.session_state.pop('_chat_edit_widget', None)
         return
     stage = draft.get('stage') or ('move' if draft.get('moving_conflict') else
-                                   'choose' if draft.get('conflict_session_id') else 'new')
+                                   'choose' if draft.get('conflict_session_id') else
+                                   'end' if draft.get('end_choices') else 'new')
     view = (stage, draft.get('field'))
     widget = st.session_state.get('_chat_edit_widget')
     if not widget or widget[0] is not draft or widget[1] != view:
@@ -274,7 +288,9 @@ def chat_edit_controls(ctx):
                   on_click=queue_edit_answer, args=(token, answer))
 
     if repeat:
-        # A schedule over several days that overlaps: the same three choices, then the free times.
+        # A schedule over several days: until when ('이번 달 말까지', '4주 동안'), free times, overlap choices.
+        for choice in repeat.get('end_choices') or ():
+            button(choice, choice)
         for clock in repeat.get('time_choices') or ():
             button(clock, clock)
         if stage == 'choose':
@@ -689,7 +705,7 @@ if page == TODAY:
     voice_input(chat_panel.container(key='voice_box'))
     if not st.session_state.chat_log and not user_text and not st.session_state.agent_ctx.pending:
         examples.caption('일정 등록, 옮기기, 길이 바꾸기, 삭제, 완료를 평소 말투로 말하면 돼요. '
-                         '저장하기 전에 꼭 확인을 받아요.')
+                         '작은 변경은 바로 저장하고 [되돌리기]로 되돌릴 수 있어요. 삭제처럼 큰 변경은 먼저 확인을 받아요.')
         examples.markdown('**이렇게 말해보세요**')
         for number, sample in enumerate(EXAMPLES):
             examples.button(sample, key=f'example_{number}', use_container_width=True,
@@ -700,6 +716,9 @@ if page == TODAY:
         edit_widget = st.session_state.get('_chat_edit_widget')
         if edit_answer and edit_widget and edit_answer[0] == edit_widget[2]:
             user_text = edit_answer[1]
+        undo_click = st.session_state.pop('_undo_click', None)
+        if undo_click is not None and undo_click is st.session_state.agent_ctx.last_change:
+            user_text = '되돌려줘'
         decision = st.session_state.pop('_button_decision', None)
         detail_form = st.session_state.pop('_detail_form', None)
         if detail_form and detail_form[0] != st.session_state.agent_ctx.detail_offer:
@@ -773,7 +792,7 @@ if page == TODAY:
                         st.session_state['_cal_from_chat'] = True
                         st.session_state['_requested_page'] = CALENDAR
                         st.rerun()
-                    if result and result.get('status') == 'committed':
+                    if result and result.get('status') in ('committed', 'undone'):
                         st.rerun()  # redraw the day's cards above with the saved change
                     if result and result.get('status') == 'navigate':
                         st.session_state['_goto_day'] = result['day']
@@ -802,6 +821,7 @@ if page == TODAY:
                                       use_container_width=True, on_click=choose_proposal, args=(pending, question, answer))
         else:
             st.session_state.pop('_proposal_widget', None)
+            undo_button(st.session_state.agent_ctx)
         detail_offer_form(st.session_state.agent_ctx)
         chat_edit_controls(st.session_state.agent_ctx)
 
