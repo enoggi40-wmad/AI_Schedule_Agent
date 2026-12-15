@@ -54,11 +54,14 @@ def main():
         # 세금 신고: overdue 50. 보고서: tomorrow 30 + 중요 10 + 진행 중 5 + one sub-task left 5 = 50.
         # 교수님 면담: 11:00 today, within 2 hours 30 + 중요 10 = 40. 졸업 작품: 20:00 today 20 + 중요 10 = 30.
         assert points['세금 신고'] == 50 and points['보고서 제출'] == 50 and points['교수님 면담'] == 40, items
-        # Equal points: the earlier deadline first.
-        assert titles == ['세금 신고', '보고서 제출', '교수님 면담'], titles
+        # 12-15 시간표: nothing on now, so the best job with no time booked (equal points: the earlier
+        # deadline), then the next session, then the rest by points.
+        assert titles == ['세금 신고', '교수님 면담', '보고서 제출'], titles
         assert all(title not in titles for title in ('운동', '여행 계획', '끝난 일'))
-        assert items[1]['reasons'][0] == '마감이 내일이에요', items[1]
-        assert items[2]['reasons'][0] == '오늘 11:00에 잡혀 있어요 (1시간 뒤)', items[2]
+        due = day - timedelta(days=1)
+        assert items[0]['reasons'][0] == f'마감이 지났는데({due.month}월 {due.day}일) 아직 시간을 안 잡았어요', items[0]
+        assert items[1]['reasons'][0] == '오늘 11:00에 잡혀 있어요 (1시간 뒤)', items[1]
+        assert items[2]['reasons'][0] == '마감이 내일인데 아직 시간을 안 잡았어요', items[2]
         assert p.top_three(now) == items, 'the same data gives the same three'
         # During the session: '지금 할 시간이에요' outranks a session later today.
         during = p.top_three(now.replace(hour=11, minute=30), limit=10)
@@ -66,8 +69,17 @@ def main():
         assert meeting['reasons'][0] == '지금 할 시간이에요 (~12:00)' and meeting['points'] == 35, meeting
 
         text = p.recommend_text(now)
-        assert text.startswith('오늘 먼저 할 일이에요.') and '1. 세금 신고 — 마감이 지났어요' in text, text
+        assert text.startswith('지금은 비어 있어요. 다음 일정은 11:00 ‘교수님 면담’이에요 (1시간 뒤). '
+                               '그 전까지 ‘세금 신고’를 하면 좋아요.'), text
+        assert '먼저 할 일이에요.' in text and '1. 세금 신고 — 마감이 지났는데' in text, text
         assert not re.search(r'ID|[A-Za-z]', text), text
+        # During the meeting the answer starts with it; the order follows the clock.
+        text = p.recommend_text(now.replace(hour=11, minute=30))
+        assert text.startswith('지금은 ‘교수님 면담’ 할 시간이에요 (~12:00).'), text
+        assert [i['todo']['title'] for i in p.top_three(now.replace(hour=11, minute=30))][0] == '교수님 면담'
+        # After the last session of the day.
+        text = p.recommend_text(now.replace(hour=23, minute=30))
+        assert text.startswith('지금은 비어 있어요. 오늘 남은 일정은 없어요. 지금 ‘세금 신고’를 하면 좋아요.'), text
 
         # Ten days later only the two overdue ones are left (no sessions that day, 여행 still 10 days away).
         late = now.replace(hour=23, minute=50) + timedelta(days=10)
@@ -77,10 +89,15 @@ def main():
 
         # The chat gives the same three as the screen (today's real clock, so compare with the same call).
         ctx = AgentContextV26(ui_mode='streamlit')
+        same = lambda text: re.sub(r'\(\d+(?:시간)?(?: ?\d+분)? 뒤\)', '', text)  # noqa: E731 (the clock moves)
         result = controller.agent_turn_v26('지금 뭐부터 하면 좋을까?', ctx)
-        assert result['status'] == 'answered' and result['message'] == p.recommend_text(), result
+        assert result['status'] == 'answered' and same(result['message']) == same(p.recommend_text()), result
         result = controller.agent_turn_v26('오늘 급한 거 뭐야?', ctx)
-        assert result['message'] == p.recommend_text() and not ctx.pending, result
+        assert same(result['message']) == same(p.recommend_text()) and not ctx.pending, result
+        # 12-15: more ways to ask, all answered from the same data without the model.
+        for ask in ('오늘 뭐 해야 하지?', '지금 할 거 추천해줘', '우선순위 알려줘', '지금 뭐 할까'):
+            result = controller.agent_turn_v26(ask, AgentContextV26(ui_mode='streamlit'))
+            assert same(result['message']) == same(p.recommend_text()), (ask, result)
         assert stored() == before, 'recommending writes nothing'
 
         # 12-08 대화: a TODO already booked on later days before its deadline is not today's job.
@@ -96,10 +113,18 @@ def main():
         every = {item['todo']['title']: item for item in p.top_three(now, limit=20)}
         assert '포트폴리오' not in every, every.get('포트폴리오')
         unbooked = every['발표 준비']
-        due = day + timedelta(days=4)
+        due = day + timedelta(days=4)  # noqa
         expected = f"마감이 {due.month}월 {due.day}일({'월화수목금토일'[due.weekday()]})인데 아직 시간을 안 잡았어요"
         assert unbooked['reasons'][0] == expected, unbooked
         assert every['과제 제출']['reasons'][0] == '마감이 내일이에요', every['과제 제출']
+        # A session from 23:00 to 01:00 is still 'now' at 00:30 the next day.
+        with db:
+            db.execute("INSERT INTO todo(id,title,domain,progress,minutes,subtasks,notes,deadline,fixed) "
+                       "VALUES(11,'밤 공부','Class Study','미진행',120,'[]','','','0')")
+            db.execute("INSERT INTO work_sessions(id,todo_id,work_date,start_time,minutes) VALUES(41,11,?,'23:00',120)",
+                       (iso(10),))
+        night = datetime.combine(day + timedelta(days=11), datetime.min.time()).replace(minute=30)
+        assert p.recommend_text(night).startswith('지금은 ‘밤 공부’ 할 시간이에요 (~01:00).'), p.recommend_text(night)
     print('stage 4 priorities: all checks passed')
 
 

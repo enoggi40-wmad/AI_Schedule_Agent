@@ -17,7 +17,7 @@ from agent.actions import (_SCHEDULE_TITLE_METADATA, _audit_unchanged_registrati
 from agent.readers import _date, _snapshot, _explicit_ids, editable_todos_on
 from agent.turn_state import NAMED_RENAME, Intent, active_operation, classify_turn, clear_work, tool_matches_intent
 from agent.registration_edit import registration_edit_turn
-from agent.creation_conflict import MOVE_EXISTING, NEW_TIME, suggested_times, validate_new_time
+from agent.creation_conflict import KEEP_BOTH, MOVE_EXISTING, NEW_TIME, overlap_question, suggested_times, validate_new_time
 from agent.actions import stage_single_creation
 from agent.field_edit import FIELDS, SUPPORTED, NAMED_DEADLINE, explicit_field_label, field_value, parse_field_changes, split_edit_answer
 from agent.actions import _stage_scoped_sessions, _stage_session_fields
@@ -27,7 +27,9 @@ from agent import navigation as _navigation
 from services.priorities import recommend_text
 
 _ASK_FIRST = re.compile(r'뭐\s*(?:부터|먼저)|뭘\s*먼저|무엇부터|먼저\s*(?:할|해야|하면)|우선\s*순위|급한\s*(?:거|것|일)|'
-                        r'뭐\s*(?:해야\s*(?:해|돼|하지|할까)|하면\s*좋)')
+                        r'뭐\s*(?:해야\s*(?:해|돼|하지|할까)|하면\s*좋)|'
+                        # '지금 할 거 추천해줘', '지금 뭐 할까'
+                        r'할\s*(?:거|것|일)\s*(?:좀\s*)?추천|(?:지금|이제)\s*뭐\s*(?:할까|하지|하면)')
 
 
 def day_schedule_text(day, ctx=None):
@@ -331,6 +333,7 @@ def _repeat_question(ctx):
 def _stage_repeat(ctx):
     """반복 일정 검증 후 사용자 승인 대기 상태로 전환한다."""
     d = ctx.repeat_draft
+    d.pop('time_choices', None)
     days = _repeat_dates(d['start_date'], d['end_date'])
     t = _time(d['time'])
     minutes = _int(d['minutes'], '소요 시간', 1, 1440)
@@ -381,6 +384,8 @@ def _stage_repeat(ctx):
                 'error',
                 f'{day} 일정 검증 실패: {reason}'
             )
+        if d.get('allow_overlap'):
+            continue  # [겹쳐도 그대로 저장]
         conflict, reason = session_collision(
             day,
             t,
@@ -393,8 +398,8 @@ def _stage_repeat(ctx):
             d['conflict_session_id'] = conflict['id']
             d['conflict_title'] = conflict['title']
             d['conflict_date'] = day
-            q = (f"{day} {t}에는 '{conflict['title']}' 일정이 있어 ({reason}). "
-                 f"'{conflict['title']}'을 옮길까, 아니면 '{d['title']}' 시간을 바꿀까?")
+            original = dict(_session(conflict['id']))
+            q = f"{day_text(day)} " + overlap_question(original)
             ctx.draft_question = q
             return _reply(ctx, 'needs_information', q, question=q, draft=dict(d))
 
@@ -409,6 +414,8 @@ def _stage_repeat(ctx):
         'minutes': minutes,
         'location': d.get('location', '')
     }
+    if d.get('allow_overlap'):
+        args['allow_overlap'] = True
     if d.get('existing_todo_id'):
         todo = _todo(d['existing_todo_id'])
         args['todo_id'] = todo['id']
@@ -432,12 +439,103 @@ def _stage_repeat(ctx):
         count=len(future_days)
     )
     return staged
+_KEEP_WORDS = re.compile(r'(?:겹쳐도\s*)?(?:그대로|둘\s*다)\s*(?:저장|등록|둬|놔)(?:해)?(?:줘)?|겹쳐도\s*(?:괜찮아|돼|상관없어)')
+_NEW_WORDS = re.compile(r'새\s*일정(?:의)?\s*(?:시간|시각)(?:을)?\s*바꿔(?:줘)?')
+_OLD_WORDS = re.compile(r'기존\s*(?:일정|회차)(?:만|을|를|의)?\s*(?:시간\s*(?:을|를)?\s*)?(?:옮겨|바꿔)(?:줘)?')
+
+
+def _clock_choices(day, minutes, around, ok):
+    """Up to three starts on the half hour, 09:00~22:00, nearest to `around`, for which ok(clock) holds."""
+    base = int(around[:2]) * 60 + int(around[3:])
+    starts = sorted(range(9 * 60, 22 * 60 + 1, 30), key=lambda m: (abs(m - base), m))
+    picked = []
+    for minute in starts:
+        clock = f'{minute // 60:02d}:{minute % 60:02d}'
+        if clock != around and ok(clock):
+            picked.append(clock)
+        if len(picked) == 3:
+            break
+    return picked
+
+
+def _repeat_overlap_choice(raw, ctx, d):
+    """The answer to a multi-day overlap question, or None to let the older handling read it."""
+    text = raw.strip().rstrip('.!')
+    days = [day for day in _repeat_dates(d['start_date'], d['end_date'])
+            if datetime.strptime(f"{day} {d['time']}", '%Y-%m-%d %H:%M') >= korea_now().replace(tzinfo=None)]
+    if text == KEEP_BOTH or _KEEP_WORDS.fullmatch(text):
+        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict', 'time_choices'):
+            d.pop(key, None)
+        d['allow_overlap'] = True
+        return _repeat_question(ctx)
+    if text == NEW_TIME or _NEW_WORDS.fullmatch(text):
+        minutes = int(d['minutes'])
+
+        def free(clock):
+            return all(session_valid(day, clock, minutes, '', '')[0]
+                       and not session_collision(day, clock, minutes, d.get('location', ''),
+                                                 d.get('existing_todo_id'))[0] for day in days)
+        choices = _clock_choices(d['conflict_date'], minutes, d['time'], free)
+        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict'):
+            d.pop(key, None)
+        d.pop('time', None)
+        d['time_choices'] = choices
+        q = (f"‘{d['title']}’{_object_particle(d['title'])} 매일 몇 시에 시작할까요? "
+             + ('겹치지 않는 시간: ' + ', '.join(choices) if choices else '모든 날에 비어 있는 시간이 없어요.'))
+        ctx.draft_question = q
+        return _reply(ctx, 'needs_information', q, question=q, draft=dict(d))
+    if text == MOVE_EXISTING or _OLD_WORDS.fullmatch(text):
+        target = _session(d['conflict_session_id'])
+        if target['fixed'] or str(target['todo_fixed']) in ('1', 'True'):
+            q = f"‘{target['title']}’은 고정 일정이라 옮길 수 없어요. 겹쳐도 그대로 저장할까요, 새 일정 시간을 바꿀까요?"
+            return _reply(ctx, 'needs_information', q, question=q)
+        start = datetime.strptime(f"{target['work_date']} {d['time']}", '%Y-%m-%d %H:%M')
+        new_end = start + timedelta(minutes=int(d['minutes']))
+
+        def movable(clock):
+            begin = datetime.strptime(f"{target['work_date']} {clock}", '%Y-%m-%d %H:%M')
+            end = begin + timedelta(minutes=int(target['minutes']))
+            return (session_valid(target['work_date'], clock, target['minutes'], target['deadline'],
+                                  target['deadline_time'])[0]
+                    and not (begin < new_end and start < end)
+                    and not session_collision(target['work_date'], clock, target['minutes'], target['location'] or '',
+                                              target['todo_id'], exclude_session_id=target['id'])[0])
+        d['moving_conflict'] = True
+        d['time_choices'] = _clock_choices(target['work_date'], int(target['minutes']), target['start_time'], movable)
+        interval = format_session_interval(target).replace('~', '–')
+        q = (f"기존 일정 ‘{target['title']}’({day_text(target['work_date'])} {interval}){_object_particle(target['title'])} "
+             '몇 시로 바꿀까요? '
+             + ('겹치지 않는 시간: ' + ', '.join(d['time_choices']) if d['time_choices'] else '이날은 빈 시간이 없어요.'))
+        ctx.draft_question = q
+        return _reply(ctx, 'needs_information', q, question=q, draft=dict(d))
+    clock = clock_value(re.sub(r'(?:으로|로)(?:\s*(?:옮겨|바꿔)(?:줘)?)?$', '', text))
+    if d.get('moving_conflict') and clock:
+        target = _session(d['conflict_session_id'])
+        ctx.last_session_ids, ctx.last_session_id = {target['id']}, target['id']
+        ctx.last_todo_ids, ctx.selected_todo_id = [target['todo_id']], target['todo_id']
+        try:
+            _stage_session_fields(ctx, target, {'work_date': target['work_date'], 'start_time': clock,
+                                                'minutes': target['minutes']})
+            staged = _understand._staged(ctx)
+        except AgentError as exc:
+            return _reply(ctx, 'needs_information', f'{exc} 다른 시간을 말해 주세요.')
+        d['waiting_conflict_move'] = True
+        d.pop('time_choices', None)
+        return staged
+    return None
+
+
 def _repeat_turn(raw,ctx):
     """Deterministic slot filling for explicit date-range repeating sessions."""
     if not ctx.repeat_draft:
         return None
     d=ctx.repeat_draft
 
+    # 겹칠 때의 세 가지 선택: [겹쳐도 그대로 저장] / [새 일정 시간 바꾸기] / [기존 일정 시간 바꾸기]
+    if d.get('conflict_session_id'):
+        picked = _repeat_overlap_choice(raw, ctx, d)
+        if picked is not None:
+            return picked
     # 충돌 중 다른 일정을 옮기라는 요청은 반복 일정의 시간 변경이 아니다.
     if d.get('conflict_session_id'):
         if re.search(r'옮겨|미뤄|변경|수정|바꿔|늦춰|앞당겨', raw):
@@ -2043,12 +2141,15 @@ def _creation_conflict_turn(text, ctx, state):
     stage = state['stage']
     old = state['original']
     choose_new = text == NEW_TIME or re.fullmatch(r'새\s*일정(?:의)?\s*(?:시간|시각)(?:을)?\s*바꿔(?:줘)?', text)
-    choose_old = text == MOVE_EXISTING or re.fullmatch(r'기존\s*(?:일정|회차)(?:만|을|를)?\s*옮겨(?:줘)?', text)
+    choose_old = text == MOVE_EXISTING or re.fullmatch(
+        r'기존\s*(?:일정|회차)(?:만|을|를|의)?\s*(?:시간\s*(?:을|를)?\s*)?(?:옮겨|바꿔)(?:줘)?', text)
+    choose_keep = text == KEEP_BOTH or re.fullmatch(
+        r'(?:겹쳐도\s*)?(?:그대로|둘\s*다)\s*(?:저장|등록|둬|놔)(?:해)?(?:줘)?|겹쳐도\s*(?:괜찮아|돼|상관없어)', text)
     answer = re.sub(r'(?:으로|로)(?:\s*(?:옮겨|바꿔)(?:줘)?)?[.!]?$', '', text).strip()
     dated = re.fullmatch(rf'({_PICK_DAY})(?:에)?\s+(.+)', answer)
     clock = clock_value(dated[2] if dated else answer)
     intent = classify_turn(text).intent
-    if not (choose_new or choose_old or clock) and intent in {
+    if not (choose_new or choose_old or choose_keep or clock) and intent in {
             Intent.CREATE, Intent.UPDATE, Intent.READ, Intent.DELETE, Intent.COMPOUND}:
         clear_work(ctx)
         return None
@@ -2057,18 +2158,21 @@ def _creation_conflict_turn(text, ctx, state):
     if intent == Intent.CANCEL:
         clear_work(ctx)
         return _reply(ctx, 'cancelled', '등록을 취소했어. 기존 회차도 그대로야.')
+    if choose_keep:
+        return stage_single_creation(args, ctx, keep=old)
     if choose_new or choose_old:
         if choose_old and state['blocked']:
             return _reply(ctx, 'needs_information', state['blocked'] + ' 새 일정의 시간을 골라 줘.')
         moving = bool(choose_old)
         state['stage'] = 'move' if moving else 'new'
         state['choices'] = suggested_times(args, state, moving=moving)
-        label = f"‘{old['title']}’의 {old['work_date']} 회차" if moving else f"새 일정 ‘{args['title']}’"
-        question = f'{label}의 새 시작 시각을 골라 줘. 직접 입력해도 돼.'
+        label = f"기존 일정 ‘{old['title']}’" if moving else f"새 일정 ‘{args['title']}’"
+        question = (f"{label}{_object_particle(old['title'] if moving else args['title'])} 몇 시로 바꿀까요? "
+                    '아래 시간을 누르거나 직접 말해 주세요.')
         if state['choices']:
-            question += ' 가능한 시각은 ' + ', '.join(state['choices']) + '야.'
+            question += ' 겹치지 않는 시간: ' + ', '.join(state['choices'])
         else:
-            question += ' 추천할 빈 시간이 없어.'
+            question += ' 이날은 겹치지 않는 빈 시간이 없어요.'
         ctx.draft_question = question
         return _reply(ctx, 'needs_information', question)
     if clock:

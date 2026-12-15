@@ -866,8 +866,11 @@ def pick_suggested(ctx, slot):
     return _stage_create(fields, ctx)
 
 
-def stage_single_creation(args, ctx, *, move=None, previous_move=None):
-    if not move:
+def stage_single_creation(args, ctx, *, move=None, previous_move=None, keep=None):
+    """keep: the overlapping session the user chose to keep as it is ([겹쳐도 그대로 저장])."""
+    if keep:
+        args = args | {'allow_overlap': True}
+    if not move and not keep:
         row, reason = creation_collision(args)
         if row and previous_move and previous_move['original']['id'] == row['id']:
             move = previous_move
@@ -889,6 +892,9 @@ def stage_single_creation(args, ctx, *, move=None, previous_move=None):
         after = format_session_interval(updated).replace('~', '–')
         summary = (f"‘{original['title']}’ · {original['work_date']} 회차 ID {original['id']}만 이동\n\n"
                    f"{before} → {after}\n\n{summary}")
+    if keep:
+        summary += (f"\n\n겹치는 일정: ‘{keep['title']}’ {format_session_interval(keep).replace('~', '–')}"
+                    " (그대로 둬요. 일정 화면에 ‘일정이 겹쳐요!’가 보여요)")
     result = _stage('create_todo', args, ctx, summary=summary)
     if move:
         ctx.pending['conflict_move'] = move
@@ -1066,6 +1072,8 @@ def validate_creation_schedule(args, days):
         ok, reason = session_valid(day, args['time'], args['minutes'], args.get('deadline', ''), args.get('deadline_time', ''))
         if not ok:
             raise AgentError(f'{day}: {reason}')
+        if args.get('allow_overlap'):
+            continue  # The user chose [겹쳐도 그대로 저장].
         conflict, reason = session_collision(day, args['time'], args['minutes'], args['location'], None)
         if conflict:
             raise AgentError(f"{day}: {conflict['title']} 일정과 충돌해 ({reason})")

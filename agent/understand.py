@@ -191,7 +191,17 @@ def _number(value, low, high):
 def _checked(p, text):
     """Keep only values the sentence actually says; the code's own reading wins when it is certain."""
     evidence = _user_evidence(text)
+    instead = re.search(r'말고\s*(.+)', text)
+    to_day = _user_evidence(instead[1])['date_value'] if instead else ''
+    if to_day and p.get('kind') not in ('delete', 'complete', 'deadline', 'create'):
+        p['kind'] = 'move'  # '운동 내일 말고 모레로 해줘': a move to the day after 말고
+    shift = re.search(r'일찍|늦게|당겨|당기|앞당|미뤄|미루|늦춰|늦추', text)
+    if (shift and evidence['minutes_value'] and p.get('kind') in ('resize', 'move')
+            and not re.search(r'늘려|줄여|동안|더\s|만\s*(?:할|하|해)|(?:분|시간|반)\s*(?:으로|로)', text)):
+        p['kind'] = 'move'  # '30분 당겨줘', '30분 늦춰줘': the start moves, the length stays
     p['date'] = _valid_date(p.get('date')) if _SAYS_DATE.search(text) else ''
+    if to_day and p['kind'] == 'move':
+        p['date'] = to_day
     p['deadline'] = _valid_date(p.get('deadline')) if _SAYS_DATE.search(text) else ''
     p['time'] = _valid_time(p.get('time')) if _SAYS_TIME.search(text) else ''
     if len(_CLOCK.findall(text)) == 1 and evidence['time_value']:
@@ -412,6 +422,11 @@ def _move(ctx, row, p):
     new_date = p.get('date') or row['work_date']
     new_time = p.get('time') or row['start_time']
     if p.get('shift_minutes'):
+        if datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}") <= korea_now().replace(tzinfo=None):
+            # '면담 30분 일찍 시작하재' after the meeting began: say so instead of an odd 'cannot move to 13:30'.
+            return _say(ctx, 'needs_information',
+                        f"{_item(row)} 일정은 이미 시작했거나 지난 일정이라 앞뒤로 옮길 수 없어요. "
+                        '다른 날로 옮기려면 날짜와 시간을 말해 주세요. 예: 내일 오후 2시로 옮겨줘')
         start = datetime.fromisoformat(f'{new_date}T{new_time}') + timedelta(minutes=p['shift_minutes'])
         new_date, new_time = start.strftime('%Y-%m-%d'), start.strftime('%H:%M')
     minutes = p.get('span_minutes') or row['minutes']

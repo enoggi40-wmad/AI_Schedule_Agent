@@ -8,7 +8,8 @@ from services.legacy import session_collision, session_valid
 
 
 NEW_TIME = '새 일정 시간 바꾸기'
-MOVE_EXISTING = '기존 일정만 옮기기'
+MOVE_EXISTING = '기존 일정 시간 바꾸기'
+KEEP_BOTH = '겹쳐도 그대로 저장'
 
 
 def creation_collision(args, *, exclude=None, planned_times=None):
@@ -34,12 +35,16 @@ def blocked_move(args, row):
 def conflict_state(args, row, reason):
     original = dict(_session(row['id']))
     blocked = blocked_move(args, original)
-    interval = format_session_interval(original)
-    question = (f"{args['date']} ‘{args['title']}’ 일정이 ‘{original['title']}’ "
-                f"{interval} 회차와 겹쳐 ({reason}). ")
-    question += (f'{blocked} 새 일정의 시간을 바꿀까?' if blocked else
-                 '새 일정의 시간을 바꿀까, 기존 일정의 이날 회차만 옮길까?')
-    return {'stage': 'choose', 'original': original, 'blocked': blocked}, question
+    return {'stage': 'choose', 'original': original, 'blocked': blocked}, overlap_question(original, blocked)
+
+
+def overlap_question(original, blocked=''):
+    """'그 시간에 ‘저녁’(18:00–19:00)이 있어서 겹쳐요. …' with the three choices in words."""
+    interval = format_session_interval(original).replace('~', '–')
+    question = f"그 시간에 ‘{original['title']}’({interval})이 있어서 겹쳐요. "
+    if blocked:
+        return question + '기존 일정은 옮길 수 없어요. 겹쳐도 그대로 저장할까요, 새 일정 시간을 바꿀까요?'
+    return question + '겹쳐도 그대로 저장할까요, 새 일정 시간을 바꿀까요, 기존 일정 시간을 바꿀까요?'
 
 
 def validate_new_time(args):

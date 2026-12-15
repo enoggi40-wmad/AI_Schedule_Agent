@@ -13,12 +13,13 @@ from agent import todo_editor
 from agent.controller import agent_turn_v26, detail_form_turn
 from agent.field_edit import FIELDS, SUPPORTED
 from agent.registration_edit import CREATE_FIELDS, LABELS
-from agent.creation_conflict import MOVE_EXISTING, NEW_TIME
+from agent.creation_conflict import KEEP_BOTH, MOVE_EXISTING, NEW_TIME
 from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
 from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
 from agent.navigation import read_day, screen_title, with_ro
-from services.priorities import empty_message, top_three
+from services.priorities import empty_message, now_line, top_three
+from services.overlaps import overlap_pairs, overlap_text
 from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from todo_list_schedule_ui import basic_fields, iso_value
@@ -254,11 +255,13 @@ def chat_edit_controls(ctx):
     if slot_buttons(ctx):
         return
     conflict = (ctx.draft or {}).get('conflict')
-    draft = conflict or ctx.field_edit_draft
+    repeat = ctx.repeat_draft if (ctx.repeat_draft or {}).keys() & {'conflict_session_id', 'time_choices'} else None
+    draft = conflict or repeat or ctx.field_edit_draft
     if not draft or ctx.pending:
         st.session_state.pop('_chat_edit_widget', None)
         return
-    stage = draft['stage']
+    stage = draft.get('stage') or ('move' if draft.get('moving_conflict') else
+                                   'choose' if draft.get('conflict_session_id') else 'new')
     view = (stage, draft.get('field'))
     widget = st.session_state.get('_chat_edit_widget')
     if not widget or widget[0] is not draft or widget[1] != view:
@@ -270,15 +273,26 @@ def chat_edit_controls(ctx):
         st.button(label, key=f'edit_{token}_{answer}', use_container_width=True,
                   on_click=queue_edit_answer, args=(token, answer))
 
+    if repeat:
+        # A schedule over several days that overlaps: the same three choices, then the free times.
+        for clock in repeat.get('time_choices') or ():
+            button(clock, clock)
+        if stage == 'choose':
+            button(KEEP_BOTH, KEEP_BOTH)
+            button(NEW_TIME, NEW_TIME)
+            button(MOVE_EXISTING, MOVE_EXISTING)
+        button('취소', '취소')
+        return
     if conflict:
-        original = conflict['original']
+        # The three choices for an overlap, in the same words the question uses.
         if stage != 'choose':
             for clock in conflict['choices']:
                 button(clock, clock)
+        button(KEEP_BOTH, KEEP_BOTH)
         if stage != 'new':
-            button(f"‘{ctx.draft['fields']['title']}’ 시간 바꾸기", NEW_TIME)
+            button(NEW_TIME, NEW_TIME)
         if stage != 'move' and not conflict['blocked']:
-            button(f"‘{original['title']}’ {original['work_date']} 일정만 옮기기", MOVE_EXISTING)
+            button(MOVE_EXISTING, MOVE_EXISTING)
         button('취소', '취소')
         return
     if draft['kind'] == 'session':
@@ -493,7 +507,8 @@ def home_edit(tid, sessions):
     if snapshot is None or snapshot['progress'] == '완료':
         return
     rows = {row['id']: row for row in todo_editor.schedule_rows(tid)}
-    with st.expander('수정'):
+    # [일정 수정] under an overlapping card opens this panel.
+    with st.expander('수정', expanded=st.session_state.get('_home_open') == tid):
         for session in sessions:
             original = rows.get(session['id'])
             if original is None or session.get('quest_type') == '완료':
@@ -533,9 +548,11 @@ def first_three():
     with agent.DB_LOCK:
         items = top_three()
         empty = '' if items else empty_message()
+        now_text = now_line(items=items) if items else ''
     with st.container(border=True, key='first_three'):
         st.markdown('**먼저 할 일**' + (f' {len(items)}개' if items else ''))
         if items:
+            st.caption(now_text)
             st.markdown('\n'.join(f"{number}. **{item['todo']['title']}** — {' · '.join(item['reasons'][:2])}"
                                    for number, item in enumerate(items, 1)))
             st.caption('추천만 해요. 바꾸려면 카드의 수정을 누르거나 AI에게 말해 주세요.')
@@ -551,6 +568,7 @@ def today_view():
     st.session_state.setdefault('quest_date', agent.korea_now().date())
     page_header(screen_title(st.session_state['quest_date']), '할 일과 일정')
     day = st.date_input('날짜', key='quest_date')
+    alert = st.empty()  # '일정이 겹쳐요!' goes at the top, filled once the day is read
     if day == agent.korea_now().date():
         first_three()
     with agent.DB_LOCK:
@@ -570,9 +588,17 @@ def today_view():
     notice = st.session_state.pop('_home_notice', None)
     if notice:
         getattr(st, notice[0])(notice[1])
+    # Both kept with [겹쳐도 그대로 저장]: say so in red until one of them is moved.
+    pairs = overlap_pairs([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'])
+    overlapping = {s['id'] for pair in pairs for s in pair}
+    if pairs:
+        alert.error(overlap_text(pairs, {tid: todo['title'] for tid, todo in todos.items()}))
     if remaining:
         for tid in remaining:
             quest_card(todos[tid], sessions_by_todo[tid])
+            if any(s['id'] in overlapping for s in sessions_by_todo[tid]):
+                st.button('일정 수정', key=f'overlap_edit_{tid}', type='primary', use_container_width=True,
+                          on_click=st.session_state.__setitem__, args=('_home_open', tid))
             home_edit(tid, sessions_by_todo[tid])
     elif done:
         st.success('이 날짜의 일정을 모두 끝냈어.')

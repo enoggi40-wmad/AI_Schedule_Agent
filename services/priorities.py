@@ -8,6 +8,11 @@ Each active TODO gets points that are simply added up (no multiplying):
   진행 중      이미 시작한 할 일 +5
   남은 양      세부 할 일이 하나만 남음 +5
 
+Order (stage 1, 12-15: follow the timetable): what is on now, then the best TODO with no time booked
+today (to do in the free time before the next session), then the next session, then the rest by points.
+The chat answer starts with one line about now and next: '지금은 비어 있어요. 다음 일정은 18:00
+‘저녁’이에요. 그 전까지 ‘졸업 작품 평가 준비’를 하면 좋아요.'
+
 Only TODOs with a deadline within the week or a session still ahead today count. A TODO due in 2~6 days
 that has no session left today but is already booked on a later day before its deadline is left out:
 the user planned it for then. Due today, tomorrow or overdue, it stays. Not booked at all, the reason
@@ -43,8 +48,14 @@ def _important(todo, session):
     return todo['domain'] in _IMPORTANT_DOMAINS and int(minutes or 0) >= 60
 
 
-def score_todo(todo, sessions, now, later_days=()):
+def _until(end, now):
+    return f"{end:%H:%M}" if end.date() == now.date() else f"내일 {end:%H:%M}"
+
+
+def score_todo(todo, sessions, now, later_days=(), state=None):
     """(points, reasons, sort key) for one TODO; points 0 means it is not urgent today.
+
+    state, a dict, receives 'session' (the session on now or next today, or None) and 'start'/'end'.
 
     later_days: ISO dates after today on which the TODO is already booked.
     """
@@ -71,8 +82,8 @@ def score_todo(todo, sessions, now, later_days=()):
         start = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}")
         end = start + timedelta(minutes=int(row['minutes'] or 0))
         if start <= now < end:
-            reasons.append((25, f"지금 할 시간이에요 (~{end:%H:%M})"))
-        elif now < start:
+            reasons.append((25, f"지금 할 시간이에요 (~{_until(end, now)})"))
+        elif now < start and row['work_date'] == today.isoformat():
             wait = int((start - now).total_seconds() // 60)
             soon = wait <= 120
             reasons.append((20 + (10 if soon else 0),
@@ -80,13 +91,20 @@ def score_todo(todo, sessions, now, later_days=()):
         else:
             continue
         session, start_key, urgent = row, row['start_time'], True
+        if state is not None:
+            state.update(session=dict(row), start=start, end=end)
         break
     if not urgent:
         return 0, [], None
-    if session is None and deadline and (deadline - today).days >= 2:
-        if any(day <= deadline.isoformat() for day in later_days):
+    if session is None and deadline:
+        gap = (deadline - today).days
+        booked = any(day <= deadline.isoformat() for day in later_days)
+        if gap >= 2 and booked:
             return 0, [], None  # Booked for a later day before the deadline: not today's job.
-        reasons[0] = (reasons[0][0], f'마감이 {_day_name(deadline, today)}인데 아직 시간을 안 잡았어요')
+        if not booked:
+            when = (f'마감이 지났는데({deadline.month}월 {deadline.day}일)' if gap < 0
+                    else f'마감이 {_day_name(deadline, today)}인데')
+            reasons[0] = (reasons[0][0], when + ' 아직 시간을 안 잡았어요')
     if _important(todo, session):
         reasons.append((10, '중요한 일이에요'))
     if todo['progress'] == '진행 중':
@@ -108,19 +126,59 @@ def top_three(now=None, *, limit=3):
     """The TODOs to do first today, highest points first: [{'todo', 'points', 'reasons'}]."""
     now = (now or korea_now()).replace(tzinfo=None)
     today = now.date().isoformat()
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
     todos = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료'").fetchall()
     sessions, later = {}, {}
-    for row in db.execute('SELECT * FROM work_sessions WHERE work_date=?', (today,)).fetchall():
+    # Yesterday's rows too: a session from 23:00 to 01:00 is still on after midnight.
+    for row in db.execute('SELECT * FROM work_sessions WHERE work_date IN (?,?) ORDER BY work_date',
+                          (yesterday, today)).fetchall():
         sessions.setdefault(row['todo_id'], []).append(row)
     for row in db.execute('SELECT todo_id, work_date FROM work_sessions WHERE work_date>?', (today,)).fetchall():
         later.setdefault(row['todo_id'], []).append(row['work_date'])
     ranked = []
     for todo in todos:
-        points, reasons, key = score_todo(todo, sessions.get(todo['id'], []), now, later.get(todo['id'], ()))
+        state = {'session': None}
+        points, reasons, key = score_todo(todo, sessions.get(todo['id'], []), now, later.get(todo['id'], ()), state)
         if points:
-            ranked.append((key, {'todo': dict(todo), 'points': points, 'reasons': reasons}))
+            ranked.append((key, {'todo': dict(todo), 'points': points, 'reasons': reasons, **state}))
     ranked.sort(key=lambda pair: pair[0])
-    return [item for _, item in ranked[:limit]]
+    items = [item for _, item in ranked]
+    on_now = [item for item in items if item['session'] and item['start'] <= now]
+    ahead = sorted((item for item in items if item['session'] and item['start'] > now), key=lambda i: i['start'])
+    free = [item for item in items if not item['session']]
+    # Now, then one job for the free time, then the next session, then the rest by points.
+    first = on_now + free[:1] + ahead[:1]
+    return (first + [item for item in items if item not in first])[:limit]
+
+
+def now_line(now=None, items=None):
+    """'지금은 비어 있어요. 다음 일정은 18:00 ‘저녁’이에요 (3시간 뒤). 그 전까지 ‘…’를 하면 좋아요.'"""
+    now = (now or korea_now()).replace(tzinfo=None)
+    every = top_three(now, limit=1000)
+    items = every[:3] if items is None else items
+    on_now = [item for item in every if item['session'] and item['start'] <= now]
+    ahead = sorted((item for item in every if item['session'] and item['start'] > now), key=lambda i: i['start'])
+    free = next((item for item in items if not item['session']), None)
+    if on_now:
+        item = on_now[0]
+        return f"지금은 ‘{item['todo']['title']}’ 할 시간이에요 (~{_until(item['end'], now)})."
+    line = '지금은 비어 있어요.'
+    if ahead:
+        item = ahead[0]
+        wait = int((item['start'] - now).total_seconds() // 60)
+        line += f" 다음 일정은 {item['start']:%H:%M} ‘{item['todo']['title']}’이에요 ({_ago(wait)})."
+        if free:
+            line += f" 그 전까지 ‘{free['todo']['title']}’{_object(free['todo']['title'])} 하면 좋아요."
+    else:
+        line += ' 오늘 남은 일정은 없어요.'
+        if free:
+            line += f" 지금 ‘{free['todo']['title']}’{_object(free['todo']['title'])} 하면 좋아요."
+    return line
+
+
+def _object(word):
+    code = ord(str(word or ' ').rstrip()[-1:] or ' ') - 0xAC00
+    return '을' if 0 <= code < 11172 and code % 28 else '를'
 
 
 def had_sessions_today(now=None):
@@ -142,5 +200,5 @@ def recommend_text(now=None):
         return empty_message(now)
     lines = [f"{number}. {item['todo']['title']} — {' · '.join(item['reasons'][:2])}"
              for number, item in enumerate(items, 1)]
-    head = '오늘 먼저 할 일이에요.' if len(items) == 3 else f'오늘 먼저 할 일은 {len(items)}개예요.'
-    return head + '\n\n' + '\n'.join(lines)
+    head = '먼저 할 일이에요.' if len(items) == 3 else f'먼저 할 일은 {len(items)}개예요.'
+    return now_line(now, items) + '\n\n' + head + '\n\n' + '\n'.join(lines)
