@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -115,6 +116,51 @@ class QuestMap(unittest.TestCase):
         self.assertEqual(self.todo(4)['location'], '')
         self.send(app, type='place', id=3, place='어디서나')
         self.assertEqual(self.todo(3)['location'], '')
+
+    def test_place_change_to_a_new_place(self):
+        # 12-16 bug: with only '어디서나' on the map, 장소 수정 had nothing else to pick. The chooser now
+        # takes a new name; it goes on the map and the to-do moves there in the same tap.
+        with db:
+            db.execute("UPDATE todo SET location=''")
+        app = self.run_app()
+        self.assertEqual([p['name'] for p in places.places()], ['어디서나'])
+        html = (ROOT / 'quest_map' / 'index.html').read_text(encoding='utf-8')
+        self.assertIn("emit({type:'place', id:t.id, place:v, add:true})", html)
+        self.send(app, type='place', id=4, place=' 헬스장 ', add=True)
+        self.assertEqual(self.todo(4)['location'], '헬스장')
+        self.assertIn('헬스장', [p['name'] for p in places.places()])
+        self.assertTrue(any('‘헬스장’(으)로 바꿨어요' in s.value for s in app.success))
+        # A name already on the map is used as it is, not added twice.
+        self.send(app, type='place', id=2, place='헬스장', add=True)
+        self.assertEqual(self.todo(2)['location'], '헬스장')
+        self.assertEqual([p['name'] for p in places.places()].count('헬스장'), 1)
+        # The same place again says so instead of doing nothing.
+        self.send(app, type='place', id=2, place='헬스장')
+        self.assertTrue(any('이미 ‘헬스장’에 있어요' in e.value for e in app.error))
+
+    def test_select_once_and_ok_closes_notice(self):
+        # 12-16 bug: after 장소 수정 the map kept jumping back to that place when another one was tapped,
+        # because the same render (with the place to show) comes again on every height change.
+        import quest_ui
+        seen = []
+        real = quest_ui._map
+        with patch.object(quest_ui, '_map', side_effect=lambda **kw: seen.append(kw['select']) or real(**kw)):
+            app = self.run_app()
+            self.send(app, type='place', id=4, place='도서관')
+            app.run()
+        picked = [s for s in seen if s]
+        self.assertEqual([s['name'] for s in picked], ['도서관'])  # sent once, with a number
+        self.assertIsNone(seen[-1])
+        html = (ROOT / 'quest_map' / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('if (s && s.n !== picked) { picked = s.n; sel = s.name }', html)
+        # [확인] next to [되돌리기] closes the notice and keeps the change.
+        app = self.run_app()
+        self.send(app, type='place', id=4, place='학교')
+        self.assertEqual({'확인', '되돌리기'} & {b.label for b in app.button}, {'확인', '되돌리기'})
+        app.button(key='quest_flash_ok').click().run()
+        self.assertFalse([b for b in app.button if (b.key or '').startswith(('quest_flash_ok', 'quest_undo_'))])
+        self.assertFalse(app.success)
+        self.assertEqual(self.todo(4)['location'], '학교')
 
     def test_delete_asks_first(self):
         app = self.run_app()

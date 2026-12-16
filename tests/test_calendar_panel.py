@@ -1,4 +1,4 @@
-"""UI 9단계(12-16): 캘린더 — 달력 옆(폰: 오른쪽에서 밀려 나오는) 그날 일정, 한 줄 카드, [저장] 후 [되돌리기]."""
+"""UI 9단계(12-16): 캘린더 — 날짜를 누르면 오른쪽에서 밀려 나오는 그날 일정(폰·PC 같음), 한 줄 카드, [저장] 후 [되돌리기]."""
 from datetime import time, timedelta
 import os
 from pathlib import Path
@@ -40,7 +40,7 @@ class CalendarPanel(unittest.TestCase):
 
     def test_tap_date_opens_panel_with_one_line_cards(self):
         app = self.app()
-        self.assertTrue(self.hidden(app))  # phone: closed until a date is tapped
+        self.assertTrue(self.hidden(app))  # closed until a date is tapped (phone and PC)
         self.assertNotIn('캘린더', [t.value for t in app.title])
         app.button(key=f'cal_day_{self.day}').click().run()
         self.assertFalse(self.hidden(app))

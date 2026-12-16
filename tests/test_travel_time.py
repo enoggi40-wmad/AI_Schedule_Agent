@@ -135,6 +135,33 @@ class TravelTime(unittest.TestCase):
                          [(11, 12, '헬스장', '학교', 30, 15)])
         db.execute("UPDATE work_sessions SET start_time='07:00' WHERE id=11")
 
+    def test_day_screen_note_between_the_two_cards(self):
+        # 12-16: the warning sits between the two schedules it is about, not under the later one.
+        from streamlit.testing.v1 import AppTest
+        db.execute("UPDATE work_sessions SET start_time='12:15' WHERE id=11")
+        db.commit()
+        os.environ['AI_SCHEDULE_NO_LOGIN'] = '1'
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60)
+        app.session_state['quest_date'] = DAY
+        app.run()
+        self.assertFalse(app.exception)
+
+        def walk(node):
+            for child in getattr(node, 'children', {}).values():
+                label = getattr(child, 'label', None) or getattr(child, 'value', None)
+                if isinstance(label, str):
+                    yield label
+                yield from walk(child)
+        order = list(walk(app.main))
+        note = next(i for i, text in enumerate(order) if 'class="travel-gap"' in text)
+        first = next(i for i, text in enumerate(order) if '**운동**' in text)
+        second = next(i for i, text in enumerate(order) if '**교수님 면담**' in text)
+        self.assertLess(first, note)
+        self.assertLess(note, second)
+        self.assertIn('헬스장에서 학교까지 30분 걸리는데 ‘교수님 면담’까지 사이가 15분뿐이에요.', order[note])
+        db.execute("UPDATE work_sessions SET start_time='07:00' WHERE id=11")
+        db.commit()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

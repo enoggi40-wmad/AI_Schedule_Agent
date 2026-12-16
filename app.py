@@ -43,6 +43,9 @@ st.markdown("""<style>
 /* UI 3단계: no empty band above the content, tighter gaps. */
 header[data-testid="stHeader"] {display:none !important}
 [data-testid="stMainBlockContainer"] {padding-top:1rem !important}
+/* 12-16: one 720px column on every tab (PC), the calendar's width; a phone is narrower anyway. */
+[data-testid="stMainBlockContainer"] {max-width:calc(720px + 3rem) !important;padding-left:1.5rem;padding-right:1.5rem;
+ margin-left:auto;margin-right:auto}
 [data-testid="stMain"] [data-testid="stVerticalBlock"] {gap:.65rem}
 h1 {margin:0 !important;padding:.2rem 0 !important}
 .st-key-day_head [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center;gap:.35rem}
@@ -54,7 +57,7 @@ h1 {margin:0 !important;padding:.2rem 0 !important}
 .st-key-day_head [data-testid="stPopoverButton"] [data-testid="stIconMaterial"]:last-child:not(:first-child) {display:none}
 .st-key-bottom_tabs {position:fixed;left:0;right:0;bottom:0;z-index:999;background:var(--ui-card);
  border-top:1px solid var(--ui-line);padding:.4rem .75rem calc(.4rem + env(safe-area-inset-bottom))}
-.st-key-bottom_tabs [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem;max-width:640px;margin:0 auto}
+.st-key-bottom_tabs [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem;max-width:720px;margin:0 auto}
 .st-key-bottom_tabs [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
 .st-key-bottom_tabs button {min-height:48px;border:0;background:transparent}
 .st-key-bottom_tabs [data-testid^="stBaseButton-primary"] {background:var(--ui-card-2)!important}
@@ -101,19 +104,20 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > *,
 .st-key-cal_head {margin-top:.25rem}
 .st-key-cal_head [data-testid="stPopoverButton"] [data-testid="stIconMaterial"]:last-child:not(:first-child) {display:none}
 .st-key-cal_head button {min-height:44px}
-/* UI 9단계: the tapped day beside the month (PC); on a phone it slides in from the right over the month. */
+/* UI 9단계: the tapped day slides in from the right over the month (phone and PC alike). */
 .st-key-cal_panel_head [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center}
 .st-key-cal_panel_head [data-testid="stColumn"] {flex:1 1 0!important;min-width:0!important;width:auto!important}
 .st-key-cal_panel_head [data-testid="stColumn"]:last-child {flex:0 0 44px!important}
 .st-key-cal_panel_head button {min-height:44px;width:44px;padding:0}
 .st-key-cal_panel_head h3 {padding:.25rem 0}
-@media (min-width:641px) {.st-key-cal_panel_close {display:none}}
-@media (max-width:640px) {
- .st-key-cal_panel {position:fixed;top:0;right:0;bottom:calc(4.4rem + env(safe-area-inset-bottom));z-index:998;
-  width:min(92vw,440px);background:#14161c;border-left:1px solid var(--ui-line);box-shadow:-8px 0 24px rgba(0,0,0,.5);
-  overflow-y:auto;padding:1rem .9rem 1.5rem;animation:cal-slide .22s ease-out}
- @keyframes cal-slide {from {transform:translateX(100%)} to {transform:none}}
-}
+.st-key-cal_panel {position:fixed;top:0;right:0;bottom:calc(4.4rem + env(safe-area-inset-bottom));z-index:998;
+ width:min(92vw,440px);background:#14161c;border-left:1px solid var(--ui-line);box-shadow:-8px 0 24px rgba(0,0,0,.5);
+ overflow-y:auto;padding:1rem .9rem 1.5rem;animation:cal-slide .22s ease-out}
+@keyframes cal-slide {from {transform:translateX(100%)} to {transform:none}}
+.st-key-cal_month {max-width:720px;margin:0 auto;width:100%}
+/* A travel-time warning sits between the two cards it is about, like a link between them. */
+.travel-gap {margin:-.2rem 0 -.2rem 1.1rem;padding:.15rem 0 .15rem .8rem;border-left:2px dashed #9a5a00;
+ color:#e0a64a;font-size:.82rem;line-height:1.35}
 .cal-month {display:block;text-align:center;white-space:nowrap;padding:.45rem 0}
 .weekday {text-align:center;color:var(--ui-muted);font-size:.8rem}
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) button {min-height:44px;padding:0;width:100%}
@@ -138,7 +142,7 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [d
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {background:#2a3550}
 [data-testid="stExpander"] details {background:var(--ui-card);border-color:var(--ui-line);border-radius:1rem}
 /* UI 4단계: round [AI] button above the tab bar, chat as a bottom sheet (fixed; only the conversation scrolls). */
-.st-key-ai_fab {position:fixed;right:1.25rem;bottom:calc(5rem + env(safe-area-inset-bottom));z-index:1000;
+.st-key-ai_fab {position:fixed;right:max(1.25rem, calc(50vw - 360px));bottom:calc(5rem + env(safe-area-inset-bottom));z-index:1000;
  width:auto!important}
 .st-key-ai_fab button {width:58px;height:58px;min-height:58px;border-radius:50%;padding:0;background:var(--ui-accent);
  border:0;box-shadow:0 6px 18px rgba(0,0,0,.45)}
@@ -448,6 +452,12 @@ def _shift_day(days):
     st.session_state['quest_date'] = st.session_state['quest_date'] + timedelta(days=days)
 
 
+def _pick_day(key):
+    picked = st.session_state.get(key)
+    if picked:
+        st.session_state['quest_date'] = picked
+
+
 def day_header():
     """UI 3단계: one line '◀ 오늘 · 12월 16일(수) ▶ 📅' instead of title, subtitle and a date field."""
     current = st.session_state['quest_date']
@@ -460,7 +470,11 @@ def day_header():
         name.title(title)
         ahead.button('▶', key='day_next', help='다음 날', on_click=_shift_day, args=(1,))
         with pick.popover('', icon=':material/calendar_month:', help='날짜 고르기'):
-            return st.date_input('날짜', key='quest_date')
+            # 12-16 bug: a picker tied to 'quest_date' kept sending its old day back once the 📅 had been
+            # opened, so ◀ ▶ stuck. The shown day is plain state; the picker is a new one for each day.
+            key = f'quest_pick_{current.isoformat()}'
+            st.date_input('날짜', value=current, key=key, on_change=_pick_day, args=(key,))
+    return current
 
 
 def todo_details_html(todo):
@@ -735,7 +749,8 @@ def today_view():
     overlapping = {s['id'] for pair in pairs for s in pair}
     if pairs:
         alert.error(overlap_text(pairs, {tid: todo['title'] for tid, todo in todos.items()}))
-    # UI 8단계: less time between two places than the saved travel time: a soft line under the later card.
+    # UI 8단계: less time between two places than the saved travel time: a soft line between the two cards
+    # (12-16: right above the later card, not under it).
     with agent.DB_LOCK:
         gaps = travel_gaps([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'],
                            lambda s: s.get('location') or todos[s['todo_id']]['location'] or '')
@@ -745,9 +760,9 @@ def today_view():
             travel_note(origin, destination, need, gap, todos[second['todo_id']]['title']))
     if remaining:
         for tid in remaining:
-            day_card(todos[tid], sessions_by_todo[tid])
             for note in short.get(tid, ()):
-                st.caption(f':material/directions_walk: {note}')
+                st.markdown(f'<div class="travel-gap">🚶 {html.escape(note)}</div>', unsafe_allow_html=True)
+            day_card(todos[tid], sessions_by_todo[tid])
             if any(s['id'] in overlapping for s in sessions_by_todo[tid]):
                 # [일정 수정] under an overlapping card opens it.
                 st.button('일정 수정', key=f'overlap_edit_{tid}', type='primary', use_container_width=True,

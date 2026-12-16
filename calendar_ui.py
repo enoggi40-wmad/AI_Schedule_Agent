@@ -1,7 +1,7 @@
 """Interactive Streamlit month view, day details and approved calendar edits.
 
-UI 9단계: the month sits on the left (PC) and the tapped day's schedules on the right; on a phone the day
-slides in from the right over the month and closes with ✕. A small change is saved at once with
+UI 9단계: the month fills the screen; a tapped day's schedules slide in from the right over it and close
+with ✕ (phone and PC alike, 12-16). A small change is saved at once with
 [되돌리기]; a bigger one (마감 바꾸기, moved sessions) waits for 승인.
 """
 import calendar
@@ -285,7 +285,7 @@ def _flash():
 
 
 def _day_panel(day, render_card, render_fields):
-    """The tapped day's schedules (PC: beside the month; phone: slides in from the right, ✕ closes)."""
+    """The tapped day's schedules, sliding in from the right over the month; ✕ closes."""
     state = st.session_state
     day_key = day.isoformat()
     with DB_LOCK:
@@ -347,11 +347,9 @@ def render_calendar(render_card, render_fields):
         _whole_list(render_card, render_fields)
         return
     if not state.get('_cal_panel'):
-        # Phone: the day panel stays closed until a date is tapped (PC always shows it).
-        st.markdown('<style>@media (max-width:640px){.st-key-cal_panel{display:none}}</style>',
-                    unsafe_allow_html=True)
-    month, panel = st.columns([1.25, 1], gap='medium')
-    with month:
+        # The day panel stays closed until a date is tapped.
+        st.markdown('<style>.st-key-cal_panel{display:none}</style>', unsafe_allow_html=True)
+    with st.container(key='cal_month'):  # centred, not stretched across a wide screen
         _month_grid(day)
-    with panel, st.container(key='cal_panel'):
+    with st.container(key='cal_panel'):
         _day_panel(day, render_card, render_fields)

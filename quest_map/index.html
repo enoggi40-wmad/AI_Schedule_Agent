@@ -63,6 +63,9 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
 .choose b {width:100%;font-size:13px}
 .choose button {border-radius:999px}
 .choose button.cur {border:2px solid var(--accent);color:var(--accent)}
+.choose small {width:100%;font-size:12px;color:#6b7280}
+.choose .new {display:flex;gap:6px;width:100%}
+.choose .new input {flex:1;min-width:0;height:36px;padding:0 10px;border:1px solid #414b5b;border-radius:10px;font:inherit}
 .empty {margin:2px;font-size:13px;color:var(--muted)}
 </style>
 <div id="app">
@@ -93,7 +96,7 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
 const $ = s => document.querySelector(s)
 const map = $('#map'), svg = map.querySelector('svg')
 let data = {places:[], links:[], todos:[]}, edit = false, first = null, ask = null, sel = null
-let menuFor = null, placeFor = null, drag = null, moved = false, height = 0
+let menuFor = null, placeFor = null, drag = null, moved = false, height = 0, picked = null
 function send(type, extra) {
   window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:' + type, ...extra}, location.origin)
 }
@@ -207,6 +210,16 @@ function drawRows() {
         c.onclick = () => { placeFor = null; if (p.name !== t.place) emit({type:'place', id:t.id, place:p.name}); else drawRows() }
         box.append(c)
       }
+      // A place that is not on the map yet can be made right here (it is also put on the map).
+      if (data.places.length < 2) box.append(el('small', '', '지도에 다른 장소가 아직 없어요. 아래에 이름을 적어 주세요.'))
+      const line = el('div', 'new'), name = el('input'), go = el('button', '', '이 장소로')
+      name.maxLength = 20; name.placeholder = '새 장소 이름 (예: 학교)'; name.setAttribute('aria-label', '새 장소 이름')
+      go.onclick = () => {
+        const v = name.value.trim(); if (!v) { name.focus(); return }
+        placeFor = null; emit({type:'place', id:t.id, place:v, add:true})
+      }
+      name.onkeydown = e => { if (e.key === 'Enter') go.click() }
+      line.append(name, go); box.append(line)
       row.append(box)
     }
     rows.append(row)
@@ -234,7 +247,10 @@ $('#rmNo').onclick = () => { $('#rmBox').hidden = true; resize() }
 window.addEventListener('message', e => {
   if (e.source === parent && e.origin === location.origin && e.data?.type === 'streamlit:render') {
     data = e.data.args.data
-    if (e.data.args.select) sel = e.data.args.select  // after an action the parent shows that place
+    // After an action the parent shows that place, once. The same render comes again when the frame height
+    // changes, and must not pull the list back from a place the user tapped since (12-16 bug).
+    const s = e.data.args.select
+    if (s && s.n !== picked) { picked = s.n; sel = s.name }
     draw()
   }
 })

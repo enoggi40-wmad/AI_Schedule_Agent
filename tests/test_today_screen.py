@@ -54,7 +54,7 @@ def main():
             assert len(app.chat_input) == 1
 
             # 2. Remaining work is shown, finished work is folded under "완료 N개".
-            app.date_input(key="quest_date").set_value(day).run()
+            next(d for d in app.date_input if d.label == "날짜").set_value(day).run()
             main_text = "\n".join(m.value for m in app.main.markdown)
             assert "보고서 마무리" in main_text, main_text
             [done] = [e for e in app.expander if e.label.startswith("완료")]
@@ -113,25 +113,25 @@ def main():
             app.chat_input[0].set_value("오늘 일정 보여줘").run()
             assert not app.exception, app.exception
             assert "화면도 오늘로 이동할까요?" in app.session_state.chat_log[-1][1], app.session_state.chat_log[-1]
-            assert app.date_input(key="quest_date").value == day, "the screen moves only when asked"
+            assert app.session_state["quest_date"] == day, "the screen moves only when asked"
             next(b for b in app.button if b.label == "이동").click().run()
             assert not app.exception, app.exception
-            assert app.date_input(key="quest_date").value == today and app.title[0].value.startswith("오늘 · ")
+            assert app.session_state["quest_date"] == today and app.title[0].value.startswith("오늘 · ")
             # Already on that day: no question.
             app.chat_input[0].set_value("오늘 일정 보여줘").run()
             assert "이동할까요" not in app.session_state.chat_log[-1][1]
             # '응' answers the question too.
-            app.date_input(key="quest_date").set_value(day).run()
+            next(d for d in app.date_input if d.label == "날짜").set_value(day).run()
             app.chat_input[0].set_value("오늘 일정 보여줘").run()
             app.chat_input[0].set_value("응").run()
             assert not app.exception, app.exception
-            assert app.date_input(key="quest_date").value == today, app.session_state.chat_log[-2:]
+            assert app.session_state["quest_date"] == today, app.session_state.chat_log[-2:]
             # '… 이동해' / '… 화면 보여줘' move the screen at once; nothing is rescheduled.
             app.chat_input[0].set_value("내일 화면 보여줘").run()
-            assert app.date_input(key="quest_date").value == today + timedelta(days=1)
+            assert app.session_state["quest_date"] == today + timedelta(days=1)
             app.chat_input[0].set_value("오늘 날짜 홈으로 이동해").run()
             assert not app.exception, app.exception
-            assert app.date_input(key="quest_date").value == today
+            assert app.session_state["quest_date"] == today
             assert app.session_state.chat_log[-1][1] == "화면을 오늘로 바꿨어요.", app.session_state.chat_log[-1]
             assert (rows("todo"), rows("work_sessions")) == before, "moving the screen changes nothing"
 
@@ -141,7 +141,7 @@ def main():
             assert not app.exception, app.exception
             from services.priorities import recommend_text
             assert app.session_state.chat_log[-1][1] == recommend_text(), app.session_state.chat_log[-1]
-            app.date_input(key="quest_date").set_value(day).run()
+            next(d for d in app.date_input if d.label == "날짜").set_value(day).run()
             assert not any(m.value.startswith("**먼저 할 일") for m in app.main.markdown)
             assert (rows("todo"), rows("work_sessions")) == before
 

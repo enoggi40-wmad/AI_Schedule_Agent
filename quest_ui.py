@@ -101,6 +101,8 @@ _STYLE = """<style>
 .urgent-card span {align-self:flex-start;font-size:.75rem;font-weight:700;color:#fff;border-radius:999px;padding:.05rem .5rem}
 .urgent-card strong {font-size:.9rem;line-height:1.3;overflow-wrap:anywhere}
 .urgent-card small {font-size:.75rem;color:var(--ui-muted)}
+.st-key-quest_flash_buttons [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem}
+.st-key-quest_flash_buttons [data-testid="stColumn"] {flex:0 0 auto!important;width:auto!important;min-width:0!important}
 </style>"""
 
 
@@ -150,7 +152,12 @@ def _handle(event, todos):
                 _save_small(todo_editor.prepare_edit(snapshot, {'progress': progress}),
                             f"‘{todo['title']}’ " + ('끝냈어요.' if event.get('done') else '다시 할 일로 돌렸어요.'))
             elif kind == 'place':
-                place = event.get('place')
+                place = ' '.join(str(event.get('place') or '').split())
+                if event.get('add') and place and place != places.ANYWHERE and \
+                        place not in {p['name'] for p in places.places()}:
+                    place = places.add(place)  # typed in the chooser: put it on the map too
+                if places.key(place) == (todo['location'] or '').strip():
+                    raise ValueError(f"‘{todo['title']}’은 이미 ‘{places.shown(places.key(place))}’에 있어요.")
                 _save_small(todo_editor.prepare_edit(snapshot, {'location': places.key(place)}),
                             f"‘{todo['title']}’ 장소를 ‘{places.shown(places.key(place))}’(으)로 바꿨어요.", place)
             elif kind == 'edit':
@@ -206,8 +213,17 @@ def render_quest(edit_fields, details_html):
     if flash:
         getattr(st, flash[0])(flash[1])
     rec = state.get('_quest_undo')
-    if rec is not None and rec is _owner().last_change:
-        st.button('되돌리기', key=f'quest_undo_{id(rec)}', icon=':material/undo:', on_click=_undo_click, args=(rec,))
+    if rec is not None and rec is not _owner().last_change:
+        state.pop('_quest_undo', None)
+        rec = None
+    if flash or rec is not None:
+        # [확인] closes the notice; [되돌리기] takes the change back.
+        with st.container(key='quest_flash_buttons'):
+            ok, back = st.columns(2)
+            ok.button('확인', key='quest_flash_ok', on_click=state.pop, args=('_quest_undo', None))
+            if rec is not None:
+                back.button('되돌리기', key=f'quest_undo_{id(rec)}', icon=':material/undo:', on_click=_undo_click,
+                            args=(rec,))
     pending = state.get('_quest_delete')
     if pending:
         tid, proposal = pending
@@ -225,7 +241,13 @@ def render_quest(edit_fields, details_html):
                    'done': todo['progress'] == '완료', 'when': _when(todo, nexts, now)}
                   for todo in sorted(todos, key=lambda t: (t['progress'] == '완료', t['id']))],
     }
-    _map(data=data, select=state.pop('_quest_select', None), key='quest_map', default=None)
+    # The place to show after an action, sent once: the map also gets this render again whenever its height
+    # changes (another place tapped), so it carries a number and is used only the first time it is seen.
+    select = state.pop('_quest_select', None)
+    if select:
+        state['_quest_select_n'] = state.get('_quest_select_n', 0) + 1
+        select = {'name': select, 'n': state['_quest_select_n']}
+    _map(data=data, select=select, key='quest_map', default=None)
     with st.expander('전체 목록 · 검색 · 표', expanded=bool(state.pop('_quest_list_open', False))):
         from todo_list_ui import render_todo_list
         render_todo_list(edit_fields, details_html, heading=False)

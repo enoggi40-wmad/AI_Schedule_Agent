@@ -29,12 +29,29 @@ def main():
     assert app.title[0].value == f"오늘 · {today.month}월 {today.day}일({'월화수목금토일'[today.weekday()]})", app.title[0].value
     assert not any(c.value == '할 일과 일정' for c in app.caption)
     app.button(key='day_next').click().run()
-    assert app.date_input(key='quest_date').value == today + timedelta(days=1)
+    assert app.session_state['quest_date'] == today + timedelta(days=1)
     assert app.title[0].value.startswith('내일 · '), app.title[0].value
     app.button(key='day_prev').click().run()
     app.button(key='day_prev').click().run()
-    assert app.date_input(key='quest_date').value == today - timedelta(days=1)
+    assert app.session_state['quest_date'] == today - timedelta(days=1)
     app.button(key='day_next').click().run()
+    # 12-16 bug: once the 📅 had been used, ◀ ▶ stuck or went from the wrong day. They always move from the
+    # shown day: ▶▶ = +2, then ◀ = +1, also after picking a day in 📅.
+    app.button(key='day_next').click().run()
+    app.button(key='day_next').click().run()
+    assert app.session_state['quest_date'] == today + timedelta(days=2)
+    app.button(key='day_prev').click().run()
+    assert app.session_state['quest_date'] == today + timedelta(days=1)
+    next(d for d in app.date_input if d.label == '날짜').set_value(today + timedelta(days=10)).run()
+    assert app.session_state['quest_date'] == today + timedelta(days=10)
+    app.button(key='day_next').click().run()
+    app.button(key='day_next').click().run()
+    app.button(key='day_prev').click().run()
+    assert app.session_state['quest_date'] == today + timedelta(days=11)
+    assert next(d for d in app.date_input if d.label == '날짜').value == today + timedelta(days=11)
+    for _ in range(11):
+        app.button(key='day_prev').click().run()
+    assert app.title[0].value.startswith('오늘 · '), app.title[0].value
     html = ' '.join(m.value for m in app.markdown)
     assert '세부 할 일 없음' not in html and '작성된 노트 없음' not in html
     tab(app, '할 일').click().run()
