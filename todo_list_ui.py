@@ -343,13 +343,14 @@ def _detail(todo, item, edit_fields, details_html):
     st.button('취소', key=f'todo_{tid}_cancel', on_click=_open, args=(tid,))
 
 
-def render_todo_list(edit_fields, details_html):
+def render_todo_list(edit_fields, details_html, *, heading=True):
     state = st.session_state
     with agent.DB_LOCK:
         rows = {row['id']: dict(row) for row in agent.active_todos()}
         spans = todo_periods()
     st.markdown(_STYLE, unsafe_allow_html=True)
-    st.title('할 일 목록')
+    if heading:  # UI 7단계: under the quest map the list sits in '전체 목록' without its own title
+        st.title('할 일 목록')
     flash = state.pop('_todo_flash', None)
     if flash:
         getattr(st, flash[0])(plain(flash[1]))

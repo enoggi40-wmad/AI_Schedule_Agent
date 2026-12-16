@@ -1,4 +1,9 @@
-"""Interactive Streamlit month view, day details and approved calendar edits."""
+"""Interactive Streamlit month view, day details and approved calendar edits.
+
+UI 9단계: the month sits on the left (PC) and the tapped day's schedules on the right; on a phone the day
+slides in from the right over the month and closes with ✕. A small change is saved at once with
+[되돌리기]; a bigger one (마감 바꾸기, moved sessions) waits for 승인.
+"""
 import calendar
 from collections import defaultdict
 from datetime import date, time, timedelta
@@ -21,11 +26,17 @@ def _clear_detail():
         st.session_state.pop(key, None)
 
 
-def open_calendar_day(day, *, scope='날짜별'):
+def open_calendar_day(day, *, scope='날짜별', panel=True):
+    """Show that day; panel: also open the day panel on a phone (a month arrow keeps it closed)."""
     _clear_detail()
     st.session_state['_cal_day'] = day
     st.session_state['calendar_month'] = day
     st.session_state['cal_scope'] = scope
+    st.session_state['_cal_panel'] = panel
+
+
+def _close_panel():
+    st.session_state['_cal_panel'] = False
 
 
 def _pick_todo(tid):
@@ -36,6 +47,10 @@ def _pick_todo(tid):
 
 def _start_edit(kind, todo, session=None):
     st.session_state['_cal_edit'] = (kind, dict(todo), dict(session) if session else None)
+
+
+# The same colour as the 일정 screen's cards (left stripe).
+CARD_CLASS = {'Careers': 'dom-careers', 'Lifestyle': 'dom-lifestyle', 'Relationship': 'dom-relationship'}
 
 
 DOT_CLASS = {'Class Study': 'study', 'Careers': 'career', 'Relationship': 'people', 'Lifestyle': 'life'}
@@ -75,15 +90,16 @@ def _month_grid(day):
     labels = {day: [(' / '.join(m['lines']), m['css'], m['due']) for m in by_todo.values()]
               for day, by_todo in marks.items()}
 
-    with st.container():
-        prev, center, nxt = st.columns([1, 3, 1])
+    with st.container(key='cal_head'):
+        prev, center, nxt, pick = st.columns([1, 4, 1, 1])
         prev.button('‹', key='cal_prev', help='이전 달', on_click=open_calendar_day,
-                    args=((first - timedelta(days=1)).replace(day=1),), use_container_width=True)
+                    args=((first - timedelta(days=1)).replace(day=1),), kwargs={'panel': False},
+                    use_container_width=True)
         center.markdown(f'<strong class="cal-month">{day.year}년 {day.month}월</strong>', unsafe_allow_html=True)
         nxt.button('›', key='cal_next', help='다음 달', on_click=open_calendar_day,
-                   args=(last + timedelta(days=1),), use_container_width=True)
-    with st.expander('다른 날짜로 이동'):
-        st.date_input('이동할 날짜', key='calendar_month', on_change=_jump_to_date)
+                   args=(last + timedelta(days=1),), kwargs={'panel': False}, use_container_width=True)
+        with pick.popover('', icon=':material/calendar_month:', help='날짜 고르기'):
+            st.date_input('이동할 날짜', key='calendar_month', on_change=_jump_to_date)
     st.markdown('<div class="cal-legend">' + ''.join(
         f'<span><i class="dot {css}"></i>{name}</span>' for css, name in LEGEND)
         + '<span><i class="dot due"></i>마감</span></div>', unsafe_allow_html=True)
@@ -100,7 +116,7 @@ def _month_grid(day):
                 hint = _date_hint(cell, today, entries)
                 column.button(str(number), key=f'cal_day_{cell}', help=hint,
                               type='primary' if cell == day else 'secondary',
-                              use_container_width=True, on_click=open_calendar_day, args=(cell,))
+                              use_container_width=True, on_click=open_calendar_day, args=(cell,))  # opens the panel
                 if entries:
                     dots = ''.join(f'<i class="dot {css}{" due" if due else ""}" title="{html.escape(text)}"></i>'
                                    for text, css, due in entries[:MAX_DOTS])
@@ -117,14 +133,37 @@ def _select_from_search():
     _pick_todo(st.session_state.cal_pick)
 
 
-def _return_to_chat():
-    st.session_state.active_page = '🎯 일정'
+def _owner():
+    from todo_list_ui import _owner as owner  # the chat's context: one shared [되돌리기]
+    return owner()
 
 
 def _review(ctx):
-    st.session_state['_cal_review'] = (uuid4().hex, ctx)
+    """A small change is saved now ([되돌리기]); anything else waits for 승인 (UI 9단계)."""
     st.session_state.pop('_cal_edit', None)
+    if _owner().undo_mode and todo_editor.is_small(ctx):
+        try:
+            message, rec = todo_editor.save_now(ctx)
+        except AgentError as exc:
+            st.session_state['_cal_notice'] = ('error', str(exc))
+        else:
+            _owner().last_change = rec
+            st.session_state['_cal_notice'] = ('success', message)
+            st.session_state['_cal_undo'] = rec
+        st.rerun()
+    st.session_state['_cal_review'] = (uuid4().hex, ctx)
     st.rerun()
+
+
+def _undo_click(rec):
+    if _owner().last_change is not rec:
+        st.session_state['_cal_notice'] = ('error', '되돌릴 변경이 없어요. 그 뒤에 다른 변경이 있었어요.')
+        return
+    try:
+        st.session_state['_cal_notice'] = ('success', todo_editor.undo(_owner()))
+    except AgentError as exc:
+        st.session_state['_cal_notice'] = ('error', str(exc))
+    st.session_state.pop('_cal_undo', None)
 
 
 def _decide(token, approve):
@@ -139,14 +178,14 @@ def _decide(token, approve):
         except AgentError as exc:
             st.session_state['_cal_notice'] = ('error', str(exc))
     else:
-        st.session_state['_cal_notice'] = ('info', '변경 제안을 취소했어.')
+        st.session_state['_cal_notice'] = ('info', '바꾸지 않았어요.')
 
 
 def _edit_controls(todo, sessions, render_fields):
     review = st.session_state.get('_cal_review')
     if review:
         token, ctx = review
-        st.markdown('**변경 제안**\n\n' + ctx.pending['summary'])
+        st.markdown('**이렇게 바꿀까요?**\n\n' + ctx.pending['summary'])
         yes, no = st.columns(2)
         yes.button('승인', key='cal_yes_' + token, type='primary', on_click=_decide, args=(token, True))
         no.button('취소', key='cal_no_' + token, on_click=_decide, args=(token, False))
@@ -162,24 +201,24 @@ def _edit_controls(todo, sessions, render_fields):
     kind, original, session = edit
     try:
         if kind == 'todo':
-            proposal = render_fields(original, submit_label='변경 제안 보기')
+            proposal = render_fields(original, submit_label='저장')
             if proposal:
                 _review(proposal)
         elif kind == 'deadline':
             with st.form('cal_deadline_form'):
                 deadline = st.date_input('새 마감일', date.fromisoformat(original['deadline'])
                                          if original['deadline'] else None)
-                if st.form_submit_button('변경 제안 보기'):
+                if st.form_submit_button('확인'):  # a new 마감 always asks for 승인
                     _review(todo_editor.prepare_edit(original, {'deadline': str(deadline) if deadline else ''}))
         else:
             st.caption(f"{session['work_date']} {session['start_time']} · {session['minutes']}분")
             with st.form('cal_time_form'):
                 clock = st.time_input('새 시작 시간', time.fromisoformat(session['start_time']), step=60)
-                if st.form_submit_button('변경 제안 보기'):
+                if st.form_submit_button('저장'):
                     _review(todo_editor.prepare_session_time(original, session, clock.strftime('%H:%M')))
     except (AgentError, ValueError) as exc:
         st.error(str(exc))
-    st.button('편집 닫기', on_click=st.session_state.pop, args=('_cal_edit', None))
+    st.button('취소', key='cal_edit_close', on_click=st.session_state.pop, args=('_cal_edit', None))
 
 
 def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
@@ -208,16 +247,21 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
             ongoing.append((todo, [], '진행 기간'))
 
     def show_cards(items):
+        # UI 9단계: one line 'time  title' with the category colour, like the 일정 screen; tap to open.
         for todo, shown, label in items:
             tid = todo['id']
-            with st.container(key=f'cal_card_{tid}'):
-                render_card(todo, shown, date_label=label)
-                if st.session_state.get('_cal_todo') == tid:
-                    _edit_controls(todo, shown, render_fields)
-                    st.button('수정 접기', key=f'cal_close_{tid}', on_click=_pick_todo, args=(None,))
-                else:
-                    st.button('수정', key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,),
-                              help='이 할 일의 수정 메뉴 열기')
+            picked = st.session_state.get('_cal_todo') == tid
+            times = ', '.join(format_session_interval(s) for s in shown) or label
+            colour = CARD_CLASS.get(todo['domain'], 'dom-class')
+            with st.container(key=f'cal_card_{colour}_{tid}'):
+                with st.expander(f"{times}\u2003**{todo['title'] or ''}**".replace('~', '\\~'), expanded=picked):
+                    render_card(todo, shown, date_label=label)
+                    if picked:
+                        _edit_controls(todo, shown, render_fields)
+                        st.button('수정 접기', key=f'cal_close_{tid}', on_click=_pick_todo, args=(None,))
+                    else:
+                        st.button('수정', key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,),
+                                  help='이 할 일의 수정 메뉴 열기')
 
     if active:
         show_cards(active)
@@ -228,41 +272,55 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
             show_cards(ongoing)
 
 
-def render_calendar(render_card, render_fields):
-    st.title('캘린더')
+def _flash():
     state = st.session_state
-    if state.get('_cal_from_chat'):
-        st.button('오늘 화면으로 돌아가기', on_click=_return_to_chat)
-    day = state.setdefault('_cal_day', korea_now().date())
-    day_key = day.isoformat()
-    state.setdefault('calendar_month', day)
-    scope = st.radio('조회 범위', ('날짜별', '전체 TODO 목록'), horizontal=True, key='cal_scope', format_func=lambda v: v.replace('TODO', '할 일'),
-                     on_change=_clear_detail, label_visibility='collapsed')
-    daily = scope == '날짜별'
-    if daily:
-        _month_grid(day)
-        st.subheader(f'{day.month}월 {day.day}일 할 일')
-    else:
-        st.subheader('전체 할 일 목록')
-    with DB_LOCK:
-        rows = (editable_todos_on(day_key) if daily else
-                db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' ORDER BY id").fetchall())
-        sessions = _session_query(day_key, day_key, include_overlaps=True) if daily else []
-        assigned = {r[0] for r in db.execute('SELECT todo_id FROM selected_pattern_dates WHERE work_date=?',
-                                             (day_key,))} if daily else set()
-    by_id = {r['id']: r for r in rows}
     notice = state.pop('_cal_notice', None)
     if notice:
         getattr(st, notice[0])(notice[1])
+    rec = state.get('_cal_undo')
+    if rec is not None and rec is _owner().last_change:
+        st.button('되돌리기', key=f'cal_undo_{id(rec)}', icon=':material/undo:', on_click=_undo_click, args=(rec,))
+    elif rec is not None:
+        state.pop('_cal_undo', None)
+
+
+def _day_panel(day, render_card, render_fields):
+    """The tapped day's schedules (PC: beside the month; phone: slides in from the right, ✕ closes)."""
+    state = st.session_state
+    day_key = day.isoformat()
+    with DB_LOCK:
+        rows = editable_todos_on(day_key)
+        sessions = _session_query(day_key, day_key, include_overlaps=True)
+        assigned = {r[0] for r in db.execute('SELECT todo_id FROM selected_pattern_dates WHERE work_date=?',
+                                             (day_key,))}
+    with st.container(key='cal_panel_head'):
+        name, close = st.columns([6, 1])
+        name.subheader(f'{day.month}월 {day.day}일({"월화수목금토일"[day.weekday()]})')
+        close.button('', key='cal_panel_close', icon=':material/close:', help='닫기', on_click=_close_panel)
+    _flash()
+    if state.get('_cal_todo') is not None and state['_cal_todo'] not in {r['id'] for r in rows}:
+        _clear_detail()
+    if not rows:
+        st.info('이 날짜에 잡힌 일정이나 마감이 없어요.')
+        return
+    _show_day_list(rows, sessions, day_key, assigned, render_card, render_fields)
+
+
+def _whole_list(render_card, render_fields):
+    """Every TODO, opened from the chat ('전체 할 일에서 선택')."""
+    state = st.session_state
+    st.subheader('전체 할 일 목록')
+    st.button('달력으로', key='cal_to_month', icon=':material/calendar_month:', on_click=open_calendar_day,
+              args=(state.get('_cal_day') or korea_now().date(),), kwargs={'panel': False})
+    with DB_LOCK:
+        rows = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' ORDER BY id").fetchall()
+    by_id = {r['id']: r for r in rows}
+    _flash()
     if state.get('_cal_todo') is not None and state['_cal_todo'] not in by_id:
         _clear_detail()
     if not rows:
-        st.info('이 날짜에 해당하는 할 일이 없어요.' if daily else '수정할 할 일이 없어요.')
+        st.info('수정할 할 일이 없어요.')
         return
-    if daily:
-        _show_day_list(rows, sessions, day_key, assigned, render_card, render_fields)
-        return
-
     names = display_titles(rows)
     st.selectbox('할 일 검색 및 선택', list(names), index=None, format_func=names.get,
                  placeholder='제목을 입력하거나 목록에서 선택', key='cal_pick', on_change=_select_from_search)
@@ -278,3 +336,22 @@ def render_calendar(render_card, render_fields):
     if any('(T)' in format_session_interval(session) for session in shown):
         st.caption('(T) = 다음 날')
     _edit_controls(todo, shown, render_fields)
+
+
+def render_calendar(render_card, render_fields):
+    state = st.session_state
+    day = state.setdefault('_cal_day', korea_now().date())
+    state.setdefault('calendar_month', day)
+    state.setdefault('cal_scope', '날짜별')
+    if state['cal_scope'] != '날짜별':
+        _whole_list(render_card, render_fields)
+        return
+    if not state.get('_cal_panel'):
+        # Phone: the day panel stays closed until a date is tapped (PC always shows it).
+        st.markdown('<style>@media (max-width:640px){.st-key-cal_panel{display:none}}</style>',
+                    unsafe_allow_html=True)
+    month, panel = st.columns([1.25, 1], gap='medium')
+    with month:
+        _month_grid(day)
+    with panel, st.container(key='cal_panel'):
+        _day_panel(day, render_card, render_fields)

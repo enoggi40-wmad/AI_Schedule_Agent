@@ -4,12 +4,13 @@ from datetime import datetime, timedelta
 from agent.readers import AgentError, _session
 from database.connection import korea_now
 from services.calendar import format_session_interval
-from services.legacy import session_collision, session_valid
+from services.legacy import TRAVEL_SHORT, session_collision, session_valid, travel_sentence
 
 
 NEW_TIME = '새 일정 시간 바꾸기'
 MOVE_EXISTING = '기존 일정 시간 바꾸기'
 KEEP_BOTH = '겹쳐도 그대로 저장'
+KEEP_GAP = '그대로 저장'  # UI 8단계: the same choice when the gap is only shorter than the travel time
 
 
 def creation_collision(args, *, exclude=None, planned_times=None):
@@ -35,16 +36,27 @@ def blocked_move(args, row):
 def conflict_state(args, row, reason):
     original = dict(_session(row['id']))
     blocked = blocked_move(args, original)
-    return {'stage': 'choose', 'original': original, 'blocked': blocked}, overlap_question(original, blocked)
+    travel = travel_sentence(row) if reason == TRAVEL_SHORT else ''
+    state = {'stage': 'choose', 'original': original, 'blocked': blocked, 'travel': travel}
+    return state, overlap_question(original, blocked, travel)
 
 
-def overlap_question(original, blocked=''):
-    """'그 시간에 ‘저녁’(18:00–19:00)이 있어서 겹쳐요. …' with the three choices in words."""
+def overlap_question(original, blocked='', travel=''):
+    """'그 시간에 ‘저녁’(18:00–19:00)이 있어서 겹쳐요. …' with the three choices in words.
+
+    travel (UI 8단계): '헬스장에서 학교까지 30분 걸리는데 사이가 10분뿐이에요.' when the times do not overlap
+    but the gap to ‘저녁’ is shorter than the saved travel time.
+    """
     interval = format_session_interval(original).replace('~', '–')
-    question = f"그 시간에 ‘{original['title']}’({interval})이 있어서 겹쳐요. "
+    if travel:
+        question = f"앞뒤 일정 ‘{original['title']}’({interval})과 장소가 달라요. {travel} "
+        keep = '그대로 저장할까요'
+    else:
+        question = f"그 시간에 ‘{original['title']}’({interval})이 있어서 겹쳐요. "
+        keep = '겹쳐도 그대로 저장할까요'
     if blocked:
-        return question + '기존 일정은 옮길 수 없어요. 겹쳐도 그대로 저장할까요, 새 일정 시간을 바꿀까요?'
-    return question + '겹쳐도 그대로 저장할까요, 새 일정 시간을 바꿀까요, 기존 일정 시간을 바꿀까요?'
+        return question + f'기존 일정은 옮길 수 없어요. {keep}, 새 일정 시간을 바꿀까요?'
+    return question + f'{keep}, 새 일정 시간을 바꿀까요, 기존 일정 시간을 바꿀까요?'
 
 
 def validate_new_time(args):
@@ -88,6 +100,7 @@ def choice_notes(args, state, choices, *, moving):
     fixed_start = fixed.hour * 60 + fixed.minute
     fixed_end = fixed_start + int(args['minutes'] if moving else old['minutes'])
     length = int(old['minutes'] if moving else args['minutes'])
+    need = _travel_need(args, old)
     notes = []
     for clock in choices:
         start = int(clock[:2]) * 60 + int(clock[3:])
@@ -95,9 +108,21 @@ def choice_notes(args, state, choices, *, moving):
             notes.append(f'{clock}(‘{other}’ 끝나고 바로)')
         elif start + length == fixed_start:
             notes.append(f'{clock}(‘{other}’ 전에 끝나요)')
+        elif need and start == fixed_end + need:
+            notes.append(f'{clock}(‘{other}’ 끝나고 이동 {need}분 뒤)')
+        elif need and start + length + need == fixed_start:
+            notes.append(f'{clock}(이동 {need}분 두고 ‘{other}’ 전에 끝나요)')
         else:
             notes.append(clock)
     return ', '.join(notes)
+
+
+def _travel_need(args, old):
+    """Travel minutes between the new schedule's place and the other one's (0 when not saved)."""
+    from services.legacy import own_place, travel_minutes
+    here = own_place(args.get('location') or '')
+    there = own_place(old.get('location') or '', old.get('todo_id'))
+    return travel_minutes(here, there) or travel_minutes(there, here) or 0
 
 
 def suggested_times(args, state, *, moving):
@@ -113,6 +138,8 @@ def suggested_times(args, state, *, moving):
     anchor_minutes = int((anchor - day).total_seconds() // 60)
     after = anchor_minutes + (args['minutes'] if moving else old['minutes'])
     before = anchor_minutes - (old['minutes'] if moving else args['minutes'])
+    need = _travel_need(args, old)
+    before, after = before - need, after + need  # UI 8단계: right after the travel time, not right after
     candidates = set(range(0, 1440, 15)) | {before, after}
 
     def distance(minute):

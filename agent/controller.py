@@ -8,7 +8,7 @@ import urllib.request
 import urllib.error
 from datetime import datetime, date, timedelta, time
 from database.connection import db, DB_LOCK, MODEL, OLLAMA_URL, korea_now
-from services.legacy import session_collision, session_valid
+from services.legacy import TRAVEL_SHORT, session_collision, session_valid, travel_sentence
 from services.calendar import format_session_interval
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
@@ -26,6 +26,7 @@ from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent import understand as _understand
 from agent import navigation as _navigation
 from services.priorities import recommend_text
+from agent import short_answers as _short
 
 _ASK_FIRST = re.compile(r'뭐\s*(?:부터|먼저)|뭘\s*먼저|무엇부터|먼저\s*(?:할|해야|하면)|우선\s*순위|급한\s*(?:거|것|일)|'
                         r'뭐\s*(?:해야\s*(?:해|돼|하지|할까)|하면\s*좋)|'
@@ -34,26 +35,35 @@ _ASK_FIRST = re.compile(r'뭐\s*(?:부터|먼저)|뭘\s*먼저|무엇부터|먼�
 
 
 def day_schedule_text(day, ctx=None):
-    """One day's sessions read from the database, e.g. '12월 10일(목) 일정이에요.' and a numbered list.
+    """One day's sessions read from the database, said in a sentence or two (UI 5단계).
 
-    The numbers match the list targets, so '1번 옮겨줘' works next. Nothing is written.
+    The order is still remembered as the list targets, so '1번 옮겨줘' works next. Nothing is written.
     """
     rows = [r for r in _session_query(day, day, include_completed=True) if not r['canceled']]
     left = [r for r in rows if (r['progress'] or '') != '완료']
     done = [r for r in rows if (r['progress'] or '') == '완료']
     if ctx is not None:
         _remember_list(ctx, 'schedule', left, day=day)
-    label = _navigation.full_label(day)
-    if not rows:
-        return f'{label}에는 일정이 없어요.'
-    def line(r):
-        return f"{format_session_interval(r)} {r['title']} ({r['minutes']}분)" + (f" · {r['location']}" if r['location'] else '')
-    parts = [f'{label} 일정이에요.' if left else f'{label}에 남은 일정은 없어요.']
-    if left:
-        parts.append('\n'.join(f'{n}. {line(r)}' for n, r in enumerate(left, 1)))
-    if done:
-        parts.append('끝낸 일정: ' + ', '.join(line(r) for r in done))
-    return '\n\n'.join(parts)
+    return _short.day_sentence(day, left, done)  # UI 5단계: a sentence, not a numbered list
+
+
+def _short_read(text, ctx):
+    """'이번 주 일정 알려줘', '보고서 제출 마감 언제야?', '오늘 저녁에 비는 시간 있어?' (UI 5단계)."""
+    week = _short.week_range(text)
+    if week:
+        start, end, name = week
+        rows = _session_query(start, end)
+        _remember_list(ctx, 'schedule', rows)
+        ctx.messages.append({'role': 'user', 'content': text})
+        today = korea_now().date().isoformat()
+        return _reply(ctx, 'answered', _short.range_sentence(start, end, rows, name=name),
+                      screen={'page': 'calendar', 'day': today if start <= today <= end else start,
+                              'label': '캘린더에서 보기'})
+    answer = _short.deadline_answer(text) or _short.free_time_answer(text) or _short.part_answer(text)
+    if answer:
+        ctx.messages.append({'role': 'user', 'content': text})
+        return _reply(ctx, 'answered', answer)
+    return None
 
 
 def _priorities_asked(text):
@@ -170,6 +180,7 @@ DB의 실제 정보가 필요하면 반드시 읽기 도구를 호출한다. 조
 조회 도구는 즉시 실행 가능하지만 변경 도구는 승인 대기 제안만 만든다. 실제 DB 변경은 Python이 사용자 승인 후 실행한다.
 변경 제안이 만들어지면 사용자 승인을 기다려라. 승인 없이 완료했다고 절대 말하지 마라.
 고정 일정, 시간 충돌, 마감일, 반복 회차를 존중한다. 존재하지 않는 도구를 호출하지 마라.
+답은 해요체 한두 문장으로 한다. 번호 목록, 글머리 목록, 굵은 글씨, 이모지를 쓰지 마라. 항목이 많으면 개수와 가장 가까운 것 하나만 말한다.
 일상 대화에는 자연스럽게 응답할 수 있다. 실제 수행 시간 기록이 없으면 추정임을 밝혀라.
 일정 재추천 도구는 조회 중심이며 자동 재배치는 기존 메뉴 6번에서 수행한다. 할 수 없는 기능을 했다고 말하지 마라.
 최근 TODO ID={ctx.last_todo_id}, 최근 회차 ID={ctx.last_session_id}, 최근 조회 범위={ctx.last_range}.
@@ -450,7 +461,9 @@ def _stage_repeat(ctx):
             d['conflict_title'] = conflict['title']
             d['conflict_date'] = day
             original = dict(_session(conflict['id']))
-            q = f"{day_text(day)} " + overlap_question(original)
+            travel = travel_sentence(conflict) if reason == TRAVEL_SHORT else ''
+            d['conflict_travel'] = bool(travel)  # UI 8단계: [그대로 저장] instead of [겹쳐도 그대로 저장]
+            q = f"{day_text(day)} " + overlap_question(original, travel=travel)
             ctx.draft_question = q
             return _reply(ctx, 'needs_information', q, question=q, draft=dict(d))
 
@@ -519,7 +532,8 @@ def _repeat_overlap_choice(raw, ctx, d):
     days = [day for day in _repeat_dates(d['start_date'], d['end_date'])
             if datetime.strptime(f"{day} {d['time']}", '%Y-%m-%d %H:%M') >= korea_now().replace(tzinfo=None)]
     if text == KEEP_BOTH or _KEEP_WORDS.fullmatch(text):
-        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict', 'time_choices'):
+        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict', 'time_choices',
+                    'conflict_travel'):
             d.pop(key, None)
         d['allow_overlap'] = True
         return _repeat_question(ctx)
@@ -531,7 +545,7 @@ def _repeat_overlap_choice(raw, ctx, d):
                        and not session_collision(day, clock, minutes, d.get('location', ''),
                                                  d.get('existing_todo_id'))[0] for day in days)
         choices = _clock_choices(d['conflict_date'], minutes, d['time'], free)
-        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict'):
+        for key in ('conflict_session_id', 'conflict_title', 'conflict_date', 'moving_conflict', 'conflict_travel'):
             d.pop(key, None)
         d.pop('time', None)
         d['time_choices'] = choices
@@ -1710,12 +1724,20 @@ def _stage_selected_session_delete(ctx, row, *, by_title=False, time=None, todo_
                              scoped_time=time, scoped_todo_id=todo_id, verified=True)
 
 
-def _display_session_list(ctx, rows, day=None, *, select=False, corrected=False):
+def _display_session_list(ctx, rows, day=None, *, select=False, corrected=False, span=None):
     _remember_list(ctx, 'schedule', rows, day=day)
     status = 'needs_information' if select else 'answered'
     if not rows:
         return _reply(ctx, status, '해당 범위에 시작하는 일정이 없어.' +
                       (' 다른 날짜를 알려줘.' if select else ''))
+    if not select:
+        # UI 5단계: a sentence; the rows stay remembered for '1번', and the screen shows them all.
+        if day:
+            return _reply(ctx, status, _short.day_sentence(day, rows))
+        days = sorted(row['work_date'] for row in rows)
+        start, end = span or (days[0], days[-1])
+        return _reply(ctx, status, _short.range_sentence(start, end, rows),
+                      screen={'page': 'calendar', 'day': days[0], 'label': '캘린더에서 보기'})
     lines = []
     if select:
         heading = f'{day} 삭제 대상 후보'
@@ -1743,11 +1765,8 @@ def _direct_todo_list(raw, ctx):
     ctx.last_todo_ids = list(ctx.last_displayed_todo_ids)
     ctx.selected_todo_id = None
     _remember_list(ctx, 'todo', rows)
-    if not rows:
-        return _reply(ctx, 'answered', '등록된 TODO가 없어.')
-    lines = [f'TODO 목록 ({len(rows)}개):']
-    lines.extend(f"{i}. {row['title']} (TODO ID: {row['id']})" for i, row in enumerate(rows, 1))
-    return _reply(ctx, 'answered', '\n'.join(lines))
+    return _reply(ctx, 'answered', _short.todo_list_sentence(rows),  # UI 5단계
+                  screen={'page': 'todo', 'label': '할 일 목록 보기'})
 
 
 def _direct_list_ordinal_delete(raw, ctx, *, selection=None):
@@ -1827,7 +1846,7 @@ def _direct_session_read(raw, ctx):
         r'([\d년월일부터에서까지~∼～./\s-]+?)\s+(?:수행\s*)?(?:일정|회차)'
         r'\s*(?:(?:있는\s*날짜와\s*항목을?|목록)\s*)?(?:보여|알려|조회해)\s*(?:줘|주세요)[?.!]?', raw)
     if range_request and (date_range := _user_range(range_request[1])):
-        return _display_session_list(ctx, _session_query(*date_range))
+        return _display_session_list(ctx, _session_query(*date_range), span=date_range)
     day_prefix = re.match(r'^(\d{4}-\d{1,2}-\d{1,2}|오늘|내일|모레)(?:에)?\s+(.+)$', raw)
     if not day_prefix:
         return None
@@ -2228,7 +2247,7 @@ def _creation_conflict_turn(text, ctx, state):
         clear_work(ctx)
         return _reply(ctx, 'cancelled', '등록을 취소했어. 기존 회차도 그대로야.')
     if choose_keep:
-        return stage_single_creation(args, ctx, keep=old)
+        return stage_single_creation(args, ctx, keep=old | {'travel': state.get('travel', '')})
     if choose_new or choose_old:
         if choose_old and state['blocked']:
             return _reply(ctx, 'needs_information', state['blocked'] + ' 새 일정의 시간을 골라 줘.')
@@ -2476,6 +2495,11 @@ def _turn_v26(raw, ctx, *, client=None, registration_value=False):
         # '지금 뭐부터 하면 좋을까?': the same three as the top of the 일정 screen, chosen by code.
         ctx.messages.append({'role': 'user', 'content': text})
         return _reply(ctx, 'answered', recommend_text())
+    if text and not registration_value and not (ctx.pending or active_operation(ctx)):
+        # UI 5단계: a week, a deadline or free time is read from the database and said in a sentence or two.
+        read = _short_read(text, ctx)
+        if read is not None:
+            return read
     if text and not registration_value and not (active_operation(ctx) or ctx.read_draft or ctx.understand_draft):
         # '매일 저녁 7시 운동 20일까지', '월수금 9시 수업': a new repeat schedule, read by code (4단계).
         now = korea_now()

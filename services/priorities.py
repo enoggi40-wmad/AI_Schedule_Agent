@@ -198,7 +198,15 @@ def recommend_text(now=None):
     items = top_three(now)
     if not items:
         return empty_message(now)
-    lines = [f"{number}. {item['todo']['title']} — {' · '.join(item['reasons'][:2])}"
-             for number, item in enumerate(items, 1)]
-    head = '먼저 할 일이에요.' if len(items) == 3 else f'먼저 할 일은 {len(items)}개예요.'
-    return now_line(now, items) + '\n\n' + head + '\n\n' + '\n'.join(lines)
+    # UI 5단계: two or three sentences; the reasons are on the 일정 screen's 먼저 할 일 card.
+    first = items[0]
+    title = first['todo']['title']
+    head = now_line(now, items)
+    if len(items) == 1:
+        text = f"먼저 할 일은 ‘{title}’{'이에요' if _object(title) == '을' else '예요'}."
+        if first['reasons'] and f'‘{title}’' not in head:  # not twice: '지금은 ‘DB공부’ 할 시간이에요' said it
+            text += ' ' + first['reasons'][0].rstrip('.') + '.'
+    else:
+        names = ', '.join('‘' + item['todo']['title'] + '’' for item in items)
+        text = f'먼저 할 일은 {names} 순서예요.'
+    return head + ' ' + text

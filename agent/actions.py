@@ -8,7 +8,8 @@ from datetime import datetime, date, timedelta, time
 from dataclasses import dataclass, field
 from config import LOG_DIR
 from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now
-from services.legacy import dateparse, session_collision, session_rows, session_valid, timeparse
+from services.legacy import (TRAVEL_SHORT, dateparse, session_collision, session_rows, session_valid, timeparse,
+                             travel_sentence)
 from services.calendar import format_session_interval
 from agent.time_values import HOUR_NUMBER, MINUTE_NUMBER, clock_value, extract_duration
 from agent.deadlines import overdue_sessions, plan_deadline
@@ -438,7 +439,8 @@ def _stage_session_fields(ctx, row, changes):
     if not ok:
         raise AgentError(reason)
     conflict, reason = session_collision(d,t,minutes,location,row['todo_id'],exclude_session_id=row['id'])
-    if conflict:
+    travel = travel_sentence(conflict) if reason == TRAVEL_SHORT else ''
+    if conflict and not travel:
         raise AgentError(f'일정 충돌: {conflict["title"]} ({reason})')
     ctx.last_session_id = row['id']
     ctx.last_todo_id = row['todo_id']
@@ -447,8 +449,14 @@ def _stage_session_fields(ctx, row, changes):
         args['location'] = location
     if 'fixed' in changes:
         args['fixed'] = changes['fixed']
-    return _stage('reschedule_session', args, ctx,
-                  snapshots={row['id']:_snapshot(row), 'todo':dict(_todo(row['todo_id']))})
+    if travel:
+        args['allow_travel'] = True  # UI 8단계: only the gap is short; say so and wait for 승인
+    result = _stage('reschedule_session', args, ctx,
+                    snapshots={row['id']:_snapshot(row), 'todo':dict(_todo(row['todo_id']))})
+    if travel:
+        ctx.pending['summary'] = result['summary'] = (
+            result['summary'] + f"\n\n다만 앞뒤 일정 ‘{conflict['title']}’과 장소가 달라요. {travel}")
+    return result
 
 
 
@@ -802,6 +810,11 @@ def _stage_create(a, ctx, *, previous_move=None):
     location = str(fields.get('location') or '').strip()
     if location and location not in raw and location != old_fields.get('location'):
         fields.pop('location', None)
+    if not fields.get('location'):
+        from services.places import named_place
+        place = named_place(raw)  # UI 8단계: '학교에서 스터디' with 학교 on the map
+        if place:
+            fields['location'] = place
     if not re.search(r'고정|반드시|수업|회의', raw) and not old_fields.get('fixed'):
         fields['fixed'] = False
     title = _schedule_title(raw, str(fields.get('title') or '').strip())
@@ -940,7 +953,11 @@ def stage_single_creation(args, ctx, *, move=None, previous_move=None, keep=None
         after = format_session_interval(updated).replace('~', '–')
         summary = (f"기존 일정 ‘{original['title']}’({_day_word(original['work_date'])} {before})은 {after}에 하도록 옮기고,"
                    f"\n\n{summary}")
-    if keep:
+    if keep and keep.get('travel'):
+        # UI 8단계: no overlap, only less time than the travel time between them
+        summary += (f"\n\n앞뒤 일정: ‘{keep['title']}’ {format_session_interval(keep).replace('~', '–')}"
+                    f" ({keep['travel']} 그대로 둬요.)")
+    elif keep:
         summary += (f"\n\n겹치는 일정: ‘{keep['title']}’ {format_session_interval(keep).replace('~', '–')}"
                     " (그대로 둬요. 일정 화면에 ‘일정이 겹쳐요!’가 보여요)")
     result = _stage('create_todo', args, ctx, summary=summary)
@@ -1157,7 +1174,8 @@ def _apply_pending(ctx, p):
             if not ok:
                 raise AgentError(reason)
             location = a.get('location', s['location'])
-            conflict,reason=session_collision(a['date'],a['time'],a['minutes'],location,s['todo_id'],exclude_session_id=s['id'])
+            conflict,reason=session_collision(a['date'],a['time'],a['minutes'],location,s['todo_id'],exclude_session_id=s['id'],
+                                              travel=not a.get('allow_travel'))
             if conflict:
                 raise AgentError('충돌로 인해 이동할 수 없어: '+reason)
             db.execute('UPDATE work_sessions SET work_date=?,start_time=?,minutes=? WHERE id=?',

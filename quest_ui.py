@@ -1,0 +1,231 @@
+"""UI 7단계: the 할 일 screen as a quest map — 급한 일 3개, places on a map, a place's to-dos below it.
+
+The map is a small HTML component (quest_map/index.html) that only reports taps and drags; this file
+checks each one, saves it and shows the confirmations. Every to-do change goes through the to-do
+editor: completing a to-do or moving it to another place is saved at once and can be undone
+([되돌리기]); deleting asks first.
+"""
+from datetime import date, datetime, timedelta
+import html
+from pathlib import Path
+
+import streamlit as st
+from streamlit.components.v1 import declare_component
+
+from agent import api as agent
+from agent import todo_editor
+from agent.navigation import day_label
+from services import places
+from services.plain_text import plain
+
+_map = declare_component('quest_map', path=str(Path(__file__).with_name('quest_map')))
+
+
+def _due(todo):
+    """The deadline as a date, or None (empty, or old free text such as '날짜 미정')."""
+    try:
+        return date.fromisoformat(str(todo['deadline'] or '')[:10])
+    except ValueError:
+        return None
+
+
+def _when(todo, nexts, now):
+    """'내일 10:00', '12월 20일(일) 14:00', '마감 12월 19일(토)', '마감 지남', '언제든'."""
+    start = nexts.get(todo['id'])
+    if todo['progress'] == '완료':
+        return '끝냄'
+    if start:
+        return f'{day_label(start.date())} {start:%H:%M}'
+    due = _due(todo)
+    if due:
+        return '마감 지남' if due < now.date() else f'마감 {day_label(due)}'
+    return '언제든'
+
+
+def _next_sessions(now):
+    """The next (or current) session of each to-do."""
+    rows = agent.db.execute(
+        "SELECT * FROM work_sessions WHERE work_date>=? ORDER BY work_date, start_time",
+        ((now.date() - timedelta(days=1)).isoformat(),)).fetchall()
+    nexts = {}
+    for row in rows:
+        start = datetime.fromisoformat(f"{row['work_date']}T{row['start_time']}")
+        if start + timedelta(minutes=int(row['minutes'] or 0)) > now and row['todo_id'] not in nexts:
+            nexts[row['todo_id']] = start
+    return nexts
+
+
+def urgent(todos, nexts, now, limit=3):
+    """[(tag, colour, todo)]: overdue first, then the nearest session or deadline."""
+    ranked = []
+    for todo in todos:
+        if todo['progress'] == '완료':
+            continue
+        moments = []
+        start = nexts.get(todo['id'])
+        if start:
+            gap = max(0, (start.date() - now.date()).days)  # a session from last night counts as 오늘
+            moments.append((start, f'{("오늘", "내일")[gap]} {start:%H:%M}' if gap < 2 else f'D-{gap}'))
+        due = _due(todo)
+        if due:
+            gap = (due - now.date()).days
+            tag = '마감 지남' if gap < 0 else '오늘 마감' if gap == 0 else f'D-{gap}'
+            moments.append((datetime.combine(due, datetime.max.time()), tag))
+        if moments:
+            when, tag = min(moments)
+            ranked.append((when, tag, todo))
+    ranked.sort(key=lambda r: r[0])
+    result = []
+    for when, tag, todo in ranked[:limit]:
+        colour = '#b8401f' if tag == '마감 지남' or when - now < timedelta(days=1) else '#9a5a00'
+        result.append((tag, colour, todo))
+    return result
+
+
+def _urgent_cards(items):
+    if not items:
+        return
+    cards = ''.join(
+        f'<div class="urgent-card"><span style="background:{colour}">{html.escape(tag)}</span>'
+        f'<strong>{html.escape(todo["title"] or "")}</strong><small>{html.escape(places.shown(todo["location"]))}</small></div>'
+        for tag, colour, todo in items)
+    st.markdown(f'<div class="urgent"><h2>급한 일</h2><div class="urgent-row">{cards}</div></div>',
+                unsafe_allow_html=True)
+
+
+_STYLE = """<style>
+.urgent h2 {font-size:1rem;margin:0 0 .4rem;padding:0}
+.urgent-row {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+.urgent-card {background:var(--ui-card);border:1px solid var(--ui-line);border-radius:14px;padding:.6rem;
+ display:flex;flex-direction:column;gap:.25rem;min-width:0}
+.urgent-card span {align-self:flex-start;font-size:.75rem;font-weight:700;color:#fff;border-radius:999px;padding:.05rem .5rem}
+.urgent-card strong {font-size:.9rem;line-height:1.3;overflow-wrap:anywhere}
+.urgent-card small {font-size:.75rem;color:var(--ui-muted)}
+</style>"""
+
+
+def _owner():
+    from todo_list_ui import _owner as owner  # the chat's context: one shared [되돌리기]
+    return owner()
+
+
+def _save_small(proposal, message, place=None):
+    """A small change (완료, 장소) is saved at once; [되돌리기] takes it back."""
+    _, rec = todo_editor.save_now(proposal)
+    _owner().last_change = rec
+    st.session_state['_quest_flash'] = ('success', message)
+    st.session_state['_quest_undo'] = rec
+    if place:
+        st.session_state['_quest_select'] = place
+
+
+def _handle(event, todos):
+    """One tap or drag from the map, once."""
+    if not isinstance(event, dict) or event.get('nonce') == st.session_state.get('_quest_nonce'):
+        return
+    st.session_state['_quest_nonce'] = event.get('nonce')
+    kind = event.get('type')
+    by_id = {todo['id']: todo for todo in todos}
+    try:
+        if kind == 'move':
+            places.move(event['name'], event['x'], event['y'])
+        elif kind == 'add':
+            name = places.add(event.get('name'))
+            st.session_state['_quest_select'] = name
+            st.session_state['_quest_flash'] = ('success', f'‘{name}’을 지도에 놓았어요. 끌어서 옮길 수 있어요.')
+        elif kind == 'remove':
+            places.remove(event.get('name'))
+        elif kind == 'travel':
+            places.set_travel(event['a'], event['b'], int(event['minutes']))
+            minutes = int(event['minutes'])
+            st.session_state['_quest_flash'] = ('success', f"{event['a']} ↔ {event['b']} 이동 시간을 "
+                                                + (f'{minutes}분으로 저장했어요.' if minutes else '지웠어요.'))
+        elif kind in ('done', 'place', 'edit', 'delete'):
+            todo = by_id.get(event.get('id'))
+            snapshot = todo and todo_editor.todo_snapshot(todo['id'])
+            if snapshot is None:
+                raise agent.AgentError('화면을 연 뒤 할 일이 바뀌었어요. 다시 골라 주세요.')
+            if kind == 'done':
+                progress = '완료' if event.get('done') else '미진행'
+                _save_small(todo_editor.prepare_edit(snapshot, {'progress': progress}),
+                            f"‘{todo['title']}’ " + ('끝냈어요.' if event.get('done') else '다시 할 일로 돌렸어요.'))
+            elif kind == 'place':
+                place = event.get('place')
+                _save_small(todo_editor.prepare_edit(snapshot, {'location': places.key(place)}),
+                            f"‘{todo['title']}’ 장소를 ‘{places.shown(places.key(place))}’(으)로 바꿨어요.", place)
+            elif kind == 'edit':
+                # The full form is the 전체 목록 one: open it on this to-do.
+                from todo_list_ui import _open
+                _open(todo['id'], 'edit')
+                st.session_state['_quest_list_open'] = True
+            else:
+                st.session_state['_quest_delete'] = (todo['id'], todo_editor.propose_delete(snapshot))
+    except (agent.AgentError, ValueError, KeyError, TypeError) as exc:
+        st.session_state['_quest_flash'] = ('error', plain(str(exc)))
+
+
+def _undo_click(rec):
+    if _owner().last_change is not rec:
+        st.session_state['_quest_flash'] = ('error', '되돌릴 변경이 없어요. 그 뒤에 다른 변경이 있었어요.')
+        return
+    try:
+        st.session_state['_quest_flash'] = ('success', plain(todo_editor.undo(_owner())))
+    except agent.AgentError as exc:
+        st.session_state['_quest_flash'] = ('error', plain(str(exc)))
+    st.session_state.pop('_quest_undo', None)
+
+
+def _delete_decide(approve):
+    tid, proposal = st.session_state.pop('_quest_delete', (None, None))
+    if not approve or proposal is None:
+        return
+    try:
+        todo_editor.confirm(proposal)
+        st.session_state['_quest_flash'] = ('success', '할 일과 연결된 일정을 모두 삭제했어요.')
+    except agent.AgentError as exc:
+        st.session_state['_quest_flash'] = ('error', plain(str(exc)))
+
+
+def render_quest(edit_fields, details_html):
+    state = st.session_state
+    now = agent.korea_now().replace(tzinfo=None)
+    with agent.DB_LOCK:
+        todos = places.todos()
+        nexts = _next_sessions(now)
+    _handle(state.get('quest_map'), todos)  # a tap from the last run, before reading what to draw
+    with agent.DB_LOCK:
+        todos = places.todos()
+        spots = places.places()
+        lines = places.links()
+    st.markdown(_STYLE, unsafe_allow_html=True)
+    left = sum(todo['progress'] != '완료' for todo in todos)
+    st.title('할 일')
+    st.caption(f'남은 할 일 {left}개')
+    _urgent_cards(urgent(todos, nexts, now))
+    flash = state.pop('_quest_flash', None)
+    if flash:
+        getattr(st, flash[0])(flash[1])
+    rec = state.get('_quest_undo')
+    if rec is not None and rec is _owner().last_change:
+        st.button('되돌리기', key=f'quest_undo_{id(rec)}', icon=':material/undo:', on_click=_undo_click, args=(rec,))
+    pending = state.get('_quest_delete')
+    if pending:
+        tid, proposal = pending
+        with st.container(border=True, key='quest_delete_box'):
+            st.markdown('**삭제할까요?**\n\n' + plain(proposal.pending['summary']))
+            st.caption('세부 할 일과 노트, 연결된 일정도 삭제됩니다. 복구할 수 없어요.')
+            yes, no = st.columns(2)
+            yes.button('삭제 승인', key=f'quest_delete_yes_{tid}', type='primary', use_container_width=True,
+                       on_click=_delete_decide, args=(True,))
+            no.button('취소', key=f'quest_delete_no_{tid}', use_container_width=True, on_click=_delete_decide, args=(False,))
+    data = {
+        'places': [{**spot, 'name': spot['name']} for spot in spots],
+        'links': [{'a': places.shown(l['a']), 'b': places.shown(l['b']), 'minutes': l['minutes']} for l in lines],
+        'todos': [{'id': todo['id'], 'title': todo['title'] or '', 'place': todo['place'],
+                   'done': todo['progress'] == '완료', 'when': _when(todo, nexts, now)}
+                  for todo in sorted(todos, key=lambda t: (t['progress'] == '완료', t['id']))],
+    }
+    _map(data=data, select=state.pop('_quest_select', None), key='quest_map', default=None)
+    with st.expander('전체 목록 · 검색 · 표', expanded=bool(state.pop('_quest_list_open', False))):
+        from todo_list_ui import render_todo_list
+        render_todo_list(edit_fields, details_html, heading=False)

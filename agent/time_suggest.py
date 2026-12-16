@@ -9,7 +9,7 @@ import re
 
 from agent.navigation import WEEKDAYS, full_label
 from database.connection import db, korea_now
-from services.legacy import session_collision, session_valid
+from services.legacy import own_place, session_collision, session_valid, travel_minutes
 
 DEFAULT_MINUTES = 60
 DAY_START, DAY_END = 9 * 60, 22 * 60
@@ -120,9 +120,13 @@ def _windows(meal, minutes):
     return [(m, True) for m in starts if clear(m)], [(m, False) for m in starts if not clear(m)]
 
 
-def _neighbors(when, todo_id=None):
-    """[(start, end, title)] of the sessions on one day, in minutes from 00:00 (B단계)."""
-    rows = db.execute('SELECT s.start_time, s.minutes, t.title FROM work_sessions s JOIN todo t ON t.id=s.todo_id '
+def _neighbors(when, todo_id=None, place=''):
+    """[(start, end, title, before, after)] of the sessions on one day, in minutes from 00:00 (B단계).
+
+    before / after (UI 8단계): saved travel minutes from that session to `place` and from `place` to it.
+    """
+    rows = db.execute('SELECT s.start_time, s.minutes, s.location, t.title, t.location AS todo_location '
+                      'FROM work_sessions s JOIN todo t ON t.id=s.todo_id '
                       "WHERE s.work_date=? AND COALESCE(t.canceled,0)=0 AND (? IS NULL OR s.todo_id != ?) "
                       'ORDER BY s.start_time', (when, todo_id, todo_id)).fetchall()
     found = []
@@ -131,18 +135,21 @@ def _neighbors(when, todo_id=None):
             start = _minute(row['start_time'])
         except (TypeError, ValueError):
             continue
-        found.append((start, start + int(row['minutes'] or 0), row['title']))
+        there = row['location'] or row['todo_location'] or ''
+        found.append((start, start + int(row['minutes'] or 0), row['title'],
+                      travel_minutes(there, place) or 0, travel_minutes(place, there) or 0))
     return found
 
 
 def neighbor_note(start, minutes, neighbors):
-    """'‘수학 공부’ 끝나고 바로예요' / '‘저녁’ 전에 끝나요' when the slot touches a saved session."""
-    for s, e, title in neighbors:
-        if e == start:
-            return f'‘{title}’ 끝나고 바로예요'
-    for s, e, title in neighbors:
-        if start + minutes == s:
-            return f'‘{title}’ 전에 끝나요'
+    """'‘수학 공부’ 끝나고 바로예요' / '‘저녁’ 전에 끝나요' when the slot touches a saved session;
+    '‘운동’ 끝나고 이동 30분 뒤예요' when the travel time sits between them (UI 8단계)."""
+    for s, e, title, came, _go in neighbors:
+        if e + came == start:
+            return f'‘{title}’ 끝나고 이동 {came}분 뒤예요' if came else f'‘{title}’ 끝나고 바로예요'
+    for s, e, title, _came, go in neighbors:
+        if start + minutes + go == s:
+            return f'이동 {go}분 두고 ‘{title}’ 전에 끝나요' if go else f'‘{title}’ 전에 끝나요'
     return ''
 
 
@@ -150,6 +157,7 @@ def find_slots(minutes=None, *, deadline='', deadline_time='', day='', meal=None
                shown=(), location='', todo_id=None, limit=LIMIT):
     """Up to three free slots as dicts: date, time, minutes, label, reason."""
     minutes = int(minutes or DEFAULT_MINUTES)
+    location = own_place(location, todo_id)  # UI 8단계: travel time to and from the slot's neighbours
     shown = list(shown or ())
     first = {}
     for s in shown:
@@ -176,10 +184,11 @@ def find_slots(minutes=None, *, deadline='', deadline_time='', day='', meal=None
     near = {}
     for d in days:
         good = [m for m, _ in preferred if free(d, m)]
-        near[d] = _neighbors(d.isoformat(), todo_id)
+        near[d] = _neighbors(d.isoformat(), todo_id, location)
         if mode not in ('later', 'earlier'):
-            # B단계: a time right before or after a saved session comes first that day.
-            touching = {e for _s, e, _t in near[d]} | {s - minutes for s, _e, _t in near[d]}
+            # B단계: a time right before or after a saved session (and its travel time) comes first that day.
+            touching = ({e + came for _s, e, _t, came, _g in near[d]}
+                        | {s - minutes - go for s, _e, _t, _c, go in near[d]})
             good = [m for m in good if m in touching] + [m for m in good if m not in touching]
         if not good and meal:
             good = [m for m, _ in fallback if free(d, m)][:1]
@@ -253,7 +262,8 @@ def question(slots, *, minutes_given, meal=None, day=''):
     head = '이 중에 언제가 좋을까요?'
     if not minutes_given:
         head += ' (1시간 기준)'
-    lines = [f'{n}. {s["label"]} · {s["reason"]}' for n, s in enumerate(slots, 1)]
-    tail = ("다른 시간이 좋으면 '목요일 오후 3시'처럼 말해 주세요. "
-            "'더 늦게', '더 일찍', '주말로', '다른 날'이라고 해도 돼요.")
-    return '\n\n'.join([head, '\n'.join(lines), tail])
+    # UI 5단계: the times are the buttons under this text; the text says why the first one.
+    reason = slots[0]['reason']
+    note = reason if reason.endswith('?') else f'첫 번째는 {reason}.'
+    tail = "다른 때가 좋으면 '목요일 오후 3시'나 '더 늦게', '주말로'처럼 말해 주세요."
+    return f'{head} {note}\n\n{tail}'

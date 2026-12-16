@@ -1,7 +1,7 @@
 """AI Personal Schedule Agent v27 - modular Streamlit application.
 Run: streamlit run app.py
 """
-from datetime import date, time
+from datetime import date, time, timedelta
 import html
 import os
 from uuid import uuid4
@@ -14,13 +14,13 @@ from agent import todo_editor
 from agent.controller import agent_turn_v26, detail_form_turn
 from agent.field_edit import FIELDS, SUPPORTED
 from agent.registration_edit import CREATE_FIELDS, LABELS
-from agent.creation_conflict import KEEP_BOTH, MOVE_EXISTING, NEW_TIME
+from agent.creation_conflict import KEEP_BOTH, KEEP_GAP, MOVE_EXISTING, NEW_TIME
 from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
 from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
 from agent.navigation import read_day, screen_title, with_ro
 from services.priorities import empty_message, now_line, top_three
-from services.overlaps import overlap_pairs, overlap_text
+from services.overlaps import overlap_pairs, overlap_text, travel_gaps, travel_note
 from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from todo_list_schedule_ui import basic_fields, iso_value
@@ -33,9 +33,36 @@ st.markdown("""<style>
 :root {--ui-card:#1e222b;--ui-card-2:#262b36;--ui-line:#2e3442;--ui-text:#e6e9f0;--ui-muted:#8b93a3;
  --ui-accent:#8aa8ff;--ui-accent-strong:#6f8fe8;--dom-class:#8aa8ff;--dom-careers:#5fd39a;
  --dom-life:#f0a560;--dom-rel:#c39bff}
+/* UI 1단계: hide Streamlit's own developer controls (Deploy, ⋮ menu, Running…) */
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"], [data-testid="stStatusWidget"],
+[data-testid="stToolbarActions"] {display:none !important}
+/* UI 2단계: the screens are switched by the tab bar fixed at the bottom; the sidebar and its >> button are gone. */
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"],
+[data-testid="stSidebarCollapseButton"] {display:none !important}
+[data-testid="stMainBlockContainer"] {padding-bottom:6.5rem !important}
+/* UI 3단계: no empty band above the content, tighter gaps. */
+header[data-testid="stHeader"] {display:none !important}
+[data-testid="stMainBlockContainer"] {padding-top:1rem !important}
+[data-testid="stMain"] [data-testid="stVerticalBlock"] {gap:.65rem}
+h1 {margin:0 !important;padding:.2rem 0 !important}
+.st-key-day_head [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center;gap:.35rem}
+.st-key-day_head [data-testid="stColumn"] {min-width:0!important;width:auto!important;flex:0 0 auto!important}
+.st-key-day_head [data-testid="stColumn"]:nth-child(2) {flex:1 1 0!important}
+.st-key-day_head h1 {font-size:clamp(16px,4.3vw,28px) !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ text-align:center}
+.st-key-day_head button {min-height:44px;min-width:40px;padding:0 .5rem}
+.st-key-day_head [data-testid="stPopoverButton"] [data-testid="stIconMaterial"]:last-child:not(:first-child) {display:none}
+.st-key-bottom_tabs {position:fixed;left:0;right:0;bottom:0;z-index:999;background:var(--ui-card);
+ border-top:1px solid var(--ui-line);padding:.4rem .75rem calc(.4rem + env(safe-area-inset-bottom))}
+.st-key-bottom_tabs [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem;max-width:640px;margin:0 auto}
+.st-key-bottom_tabs [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
+.st-key-bottom_tabs button {min-height:48px;border:0;background:transparent}
+.st-key-bottom_tabs [data-testid^="stBaseButton-primary"] {background:var(--ui-card-2)!important}
+.st-key-bottom_tabs [data-testid^="stBaseButton-primary"], .st-key-bottom_tabs [data-testid^="stBaseButton-primary"] p,
+.st-key-bottom_tabs [data-testid^="stBaseButton-primary"] span {color:var(--ui-accent)!important;font-weight:700}
 h1 {letter-spacing:-.02em;font-size:clamp(1.7rem,6vw,2.3rem) !important}
 [data-testid="stCaptionContainer"] {color:var(--ui-muted)}
-.quest-card {margin:.7rem 0 1rem;padding:1rem 1.15rem;background:var(--ui-card);border:1px solid var(--ui-line);
+.quest-card {margin:.35rem 0 .5rem;padding:1rem 1.15rem;background:var(--ui-card);border:1px solid var(--ui-line);
  border-radius:1rem;overflow-wrap:anywhere;font-family:inherit;--dom:var(--dom-class)}
 .quest-card h3 {font-size:1.1rem;margin:0 0 .6rem;padding:0}
 .quest-card ul {padding-left:1.25rem;margin:.45rem 0;color:var(--ui-text)}
@@ -51,13 +78,42 @@ h1 {letter-spacing:-.02em;font-size:clamp(1.7rem,6vw,2.3rem) !important}
  background:var(--ui-card-2);border-left:3px solid var(--dom);border-radius:.5rem}
 .sched-row .sched-time {font-weight:700;color:var(--ui-accent);font-variant-numeric:tabular-nums}
 .sched-row .sched-meta {font-size:.85rem;color:var(--ui-muted)}
+/* UI 6단계: a 오늘 card is one line (time · title) with the category colour; it opens to details and edit. */
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stExpander"] details {border-left:4px solid var(--dom-class);border-radius:.75rem}
+:is([class*="st-key-day_card_dom-careers"],[class*="st-key-cal_card_dom-careers"]) [data-testid="stExpander"] details {border-left-color:var(--dom-careers)}
+:is([class*="st-key-day_card_dom-lifestyle"],[class*="st-key-cal_card_dom-lifestyle"]) [data-testid="stExpander"] details {border-left-color:var(--dom-life)}
+:is([class*="st-key-day_card_dom-relationship"],[class*="st-key-cal_card_dom-relationship"]) [data-testid="stExpander"] details {border-left-color:var(--dom-rel)}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) summary {padding-top:.7rem;padding-bottom:.7rem;font-variant-numeric:tabular-nums}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) .quest-card {border:0;padding:0;margin:0;background:transparent}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) .quest-card h3 {display:none}
+.st-key-first_three [data-testid="stVerticalBlock"] {gap:.2rem}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.4rem}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
+:is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stColumn"]:first-child {flex:1.7 1 0!important}
 .dom-careers {--dom:var(--dom-careers)}
 .dom-lifestyle {--dom:var(--dom-life)}
 .dom-relationship {--dom:var(--dom-rel)}
-body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)), :has(.cal-month)) {
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)), .st-key-cal_head [data-testid="stHorizontalBlock"] {
  flex-wrap:nowrap!important; gap:4px!important}
-body:has(.cal-month) [data-testid="stHorizontalBlock"]:is(:has(> :nth-child(7)), :has(.cal-month)) > * {
+body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > *, .st-key-cal_head [data-testid="stHorizontalBlock"] > * {
  min-width:0!important; width:0!important; flex:1 1 0!important}
+.st-key-cal_head [data-testid="stHorizontalBlock"] > :nth-child(2) {flex:4 1 0!important}
+.st-key-cal_head {margin-top:.25rem}
+.st-key-cal_head [data-testid="stPopoverButton"] [data-testid="stIconMaterial"]:last-child:not(:first-child) {display:none}
+.st-key-cal_head button {min-height:44px}
+/* UI 9단계: the tapped day beside the month (PC); on a phone it slides in from the right over the month. */
+.st-key-cal_panel_head [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;align-items:center}
+.st-key-cal_panel_head [data-testid="stColumn"] {flex:1 1 0!important;min-width:0!important;width:auto!important}
+.st-key-cal_panel_head [data-testid="stColumn"]:last-child {flex:0 0 44px!important}
+.st-key-cal_panel_head button {min-height:44px;width:44px;padding:0}
+.st-key-cal_panel_head h3 {padding:.25rem 0}
+@media (min-width:641px) {.st-key-cal_panel_close {display:none}}
+@media (max-width:640px) {
+ .st-key-cal_panel {position:fixed;top:0;right:0;bottom:calc(4.4rem + env(safe-area-inset-bottom));z-index:998;
+  width:min(92vw,440px);background:#14161c;border-left:1px solid var(--ui-line);box-shadow:-8px 0 24px rgba(0,0,0,.5);
+  overflow-y:auto;padding:1rem .9rem 1.5rem;animation:cal-slide .22s ease-out}
+ @keyframes cal-slide {from {transform:translateX(100%)} to {transform:none}}
+}
 .cal-month {display:block;text-align:center;white-space:nowrap;padding:.45rem 0}
 .weekday {text-align:center;color:var(--ui-muted);font-size:.8rem}
 body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) button {min-height:44px;padding:0;width:100%}
@@ -81,17 +137,27 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [d
 [data-testid="stChatMessage"] {background:var(--ui-card);border-radius:1rem}
 [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {background:#2a3550}
 [data-testid="stExpander"] details {background:var(--ui-card);border-color:var(--ui-line);border-radius:1rem}
-.chat-jump {display:none}
-@media(min-width:641px){
- [data-testid="stColumn"]:has(.st-key-chat_panel) {position:sticky;top:3.75rem;align-self:flex-start}
- .st-key-chat_panel {max-height:calc(100vh - 5rem);overflow-y:auto;padding-right:.25rem}
-}
-@media(max-width:640px){
- .chat-jump {display:block;position:fixed;right:1rem;bottom:1rem;z-index:1000;padding:.8rem 1.15rem;
-  border-radius:999px;background:var(--ui-accent);color:#14161c!important;font-weight:700;text-decoration:none!important;
-  box-shadow:0 6px 18px rgba(0,0,0,.45)}
- #ai-chat {scroll-margin-top:4rem}
-}
+/* UI 4단계: round [AI] button above the tab bar, chat as a bottom sheet (fixed; only the conversation scrolls). */
+.st-key-ai_fab {position:fixed;right:1.25rem;bottom:calc(5rem + env(safe-area-inset-bottom));z-index:1000;
+ width:auto!important}
+.st-key-ai_fab button {width:58px;height:58px;min-height:58px;border-radius:50%;padding:0;background:var(--ui-accent);
+ border:0;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.st-key-ai_fab button p {color:#14161c;font-weight:800;font-size:1.1rem}
+.st-key-chat_sheet {position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(100%,720px);z-index:1001;
+ max-height:82vh;max-height:82dvh;background:var(--ui-card);border:1px solid var(--ui-line);border-bottom:0;
+ border-radius:18px 18px 0 0;box-shadow:0 -10px 32px rgba(0,0,0,.5);padding:.6rem .9rem calc(.6rem + env(safe-area-inset-bottom));
+ gap:.45rem;flex-wrap:nowrap}
+.st-key-chat_sheet > div {flex-shrink:0}
+.st-key-chat_sheet [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.4rem}
+.st-key-chat_sheet [data-testid="stColumn"] {min-width:0!important}
+.st-key-chat_sheet [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:first-child {flex:1 1 0!important}
+.st-key-chat_sheet [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:not(:first-child) {flex:0 0 auto!important;width:auto!important}
+.st-key-chat_scroll {overflow-y:auto;flex:1 1 auto!important;flex-shrink:1!important;min-height:0;max-height:52vh;max-height:52dvh;
+ overscroll-behavior:contain;padding-right:.2rem}
+.st-key-chat_autoscroll {display:none}
+.st-key-chat_sheet textarea::placeholder {color:var(--ui-muted);opacity:.6}
+[data-testid="stColumn"]:has(.st-key-voice_box) {flex:0 0 56px!important;width:56px!important;max-width:56px}
+.st-key-voice_box iframe {width:56px!important}
 @media(max-width:450px){
  .st-key-create_proposal_actions [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important; gap:.4rem}
  .st-key-create_proposal_actions [data-testid="stColumn"] {min-width:0!important; flex:1 1 0!important}
@@ -141,8 +207,20 @@ if st.session_state.get('_last_page') != page:
     for key in [k for k in st.session_state if k.startswith('todo_')]:
         del st.session_state[key]
 st.session_state['_last_page'] = page
-st.sidebar.button('새 채팅', on_click=reset_chat, help='현재 대화의 초안과 승인 대기 제안을 비웁니다.')
-st.sidebar.caption('일정 변경은 승인 버튼을 눌러야 저장됩니다.')
+TABS = ((TODAY, '일정', ':material/today:'), (CALENDAR, '캘린더', ':material/calendar_month:'),
+        (TODOS, '할 일', ':material/checklist:'))
+
+
+def bottom_tabs(current):
+    """UI 2단계: 일정 / 캘린더 / 할 일 fixed at the bottom, the current one highlighted (same on phone and PC)."""
+    with st.container(key='bottom_tabs'):
+        for column, (target, label, icon) in zip(st.columns(len(TABS)), TABS):
+            column.button(label, key=f'tab_{label}', icon=icon, use_container_width=True,
+                          type='primary' if target == current else 'tertiary',
+                          on_click=st.session_state.__setitem__, args=('_requested_page', target))
+
+
+bottom_tabs(page)
 
 
 def choose_proposal(pending, question, answer, *, form_value=False):
@@ -253,7 +331,7 @@ def slot_buttons(ctx):
         st.session_state['_chat_edit_widget'] = widget
     token = widget[2]
     for number, slot in enumerate(source['slots']):
-        st.button(slot['label'], key=f'slot_{token}_{number}', use_container_width=True,
+        st.button(slot['label'], key=f'slot_{token}_{number}', use_container_width=True, help=slot.get('reason'),
                   on_click=queue_edit_answer, args=(token, slot['label']))
     other, cancel = st.columns(2)
     other.button('다른 날 보기', key=f'slot_{token}_other', use_container_width=True,
@@ -294,7 +372,8 @@ def chat_edit_controls(ctx):
         for clock in repeat.get('time_choices') or ():
             button(clock, clock)
         if stage == 'choose':
-            button(KEEP_BOTH, KEEP_BOTH)
+            keep = KEEP_GAP if repeat.get('conflict_travel') else KEEP_BOTH  # UI 8단계: only the travel gap is short
+            button(keep, keep)
             button(NEW_TIME, NEW_TIME)
             button(MOVE_EXISTING, MOVE_EXISTING)
         button('취소', '취소')
@@ -304,7 +383,8 @@ def chat_edit_controls(ctx):
         if stage != 'choose':
             for clock in conflict['choices']:
                 button(clock, clock)
-        button(KEEP_BOTH, KEEP_BOTH)
+        keep = KEEP_GAP if conflict.get('travel') else KEEP_BOTH  # UI 8단계: only the travel gap is short
+        button(keep, keep)
         if stage != 'new':
             button(NEW_TIME, NEW_TIME)
         if stage != 'move' and not conflict['blocked']:
@@ -337,7 +417,7 @@ def chat_edit_controls(ctx):
             day_label = '일정을 찾을 날짜' if find_session else '할 일을 찾을 날짜'
             st.date_input(day_label if finding else '새 마감일',
                           date.fromisoformat(initial) if initial else agent.korea_now().date(), key=day_key)
-            st.form_submit_button('이 날짜로 찾기' if finding else '변경 제안 보기', on_click=submit_day)
+            st.form_submit_button('이 날짜로 찾기' if finding else '확인', on_click=submit_day)
     if stage == 'target' and draft['candidates']:
         names = display_titles(draft['candidates'].values())
         choices = {f"{n}. {names[r['id']]}": f"TODO ID:{r['id']}"
@@ -364,12 +444,32 @@ def page_header(title, subtitle):
     st.caption(subtitle)
 
 
+def _shift_day(days):
+    st.session_state['quest_date'] = st.session_state['quest_date'] + timedelta(days=days)
+
+
+def day_header():
+    """UI 3단계: one line '◀ 오늘 · 12월 16일(수) ▶ 📅' instead of title, subtitle and a date field."""
+    current = st.session_state['quest_date']
+    title = screen_title(current)
+    if title == '오늘':
+        title = f'오늘 · {current.month}월 {current.day}일({"월화수목금토일"[current.weekday()]})'
+    with st.container(key='day_head'):
+        back, name, ahead, pick = st.columns([1, 6, 1, 1])
+        back.button('◀', key='day_prev', help='전날', on_click=_shift_day, args=(-1,))
+        name.title(title)
+        ahead.button('▶', key='day_next', help='다음 날', on_click=_shift_day, args=(1,))
+        with pick.popover('', icon=':material/calendar_month:', help='날짜 고르기'):
+            return st.date_input('날짜', key='quest_date')
+
+
 def todo_details_html(todo):
     """Checklist progress and notes shared by Quest Log cards and the TODO list."""
     parts = []
     try:
         items = checklist(todo)
-        parts.append(f'<p class="quest-progress">{progress_label(items)}</p>')
+        if items:  # UI 3단계: no '세부 할 일 없음' line on an empty checklist
+            parts.append(f'<p class="quest-progress">{progress_label(items)}</p>')
         if items:
             complete = sum(item['progress'] == '완료' for item in items)
             parts.append(f'<progress aria-label="세부 할 일 진행률" value="{complete}" max="{len(items)}"></progress><ul>')
@@ -379,9 +479,8 @@ def todo_details_html(todo):
             parts.append('</ul>')
     except ValueError as exc:
         parts.append(f'<p>{html.escape(str(exc))}</p>')
-    note = html.escape(todo['notes'] or '작성된 노트 없음')
-    empty = '' if todo['notes'] else ' empty'
-    parts.append(f'<div class="quest-note{empty}"><strong>노트</strong><br>{note}</div>')
+    if todo['notes']:  # UI 3단계: no '작성된 노트 없음' block
+        parts.append(f'<div class="quest-note"><strong>노트</strong><br>{html.escape(todo["notes"])}</div>')
     return ''.join(parts)
 
 
@@ -485,9 +584,16 @@ def _records(edited):
 
 
 def _home_propose(tid, build):
-    """Build the same proposal the calendar and the to-do list build; it is saved only after 승인."""
+    """Build the same proposal the calendar and the to-do list build; small ones save at once, the rest wait for 승인."""
     try:
-        st.session_state['_home_review'] = (uuid4().hex, tid, build())
+        proposal = build()
+        if UNDO_MODE and todo_editor.is_small(proposal):
+            # 6단계: a small change is saved at once; [되돌리기] sits under the chat.
+            message, rec = todo_editor.save_now(proposal)
+            st.session_state.agent_ctx.last_change = rec
+            st.session_state['_home_notice'] = ('success', message)
+            return
+        st.session_state['_home_review'] = (uuid4().hex, tid, proposal)
     except (agent.AgentError, ValueError) as exc:
         st.session_state['_home_notice'] = ('error', plain(str(exc)))
 
@@ -507,49 +613,70 @@ def _home_decide(token, approve):
         st.session_state['_home_notice'] = ('error', plain(str(exc)))
 
 
-def home_edit(tid, sessions):
-    """수정 under a card on the 오늘 screen: time, length, title and 분류, or removing this one session."""
+def home_review(tid):
+    """A change that waits for 승인 (a big one, or any with undo off), shown in place of the card's form."""
     review = st.session_state.get('_home_review')
-    if review and review[1] == tid:
-        token, _, proposal = review
-        with st.container(border=True):
-            st.markdown('**변경 제안 (아직 저장되지 않음)**\n\n' + plain(proposal.pending['summary']))
-            yes, no = st.columns(2)
-            yes.button('승인', key=f'home_yes_{token}', type='primary', use_container_width=True,
-                       on_click=_home_decide, args=(token, True))
-            no.button('취소', key=f'home_no_{token}', use_container_width=True, on_click=_home_decide, args=(token, False))
+    if not (review and review[1] == tid):
+        return False
+    token, _, proposal = review
+    with st.container(border=True):
+        st.markdown('**변경 제안 (아직 저장되지 않음)**\n\n' + plain(proposal.pending['summary']))
+        yes, no = st.columns(2)
+        yes.button('승인', key=f'home_yes_{token}', type='primary', use_container_width=True,
+                   on_click=_home_decide, args=(token, True))
+        no.button('취소', key=f'home_no_{token}', use_container_width=True, on_click=_home_decide, args=(token, False))
+    return True
+
+
+def day_card(todo, sessions):
+    """UI 6단계: one line 'time · title' with the category colour; tapping it opens the details and the edit form."""
+    tid = todo['id']
+    if home_review(tid):
         return
+    colour = domain_class(todo['domain']) or 'dom-class'
+    times = ', '.join(format_session_interval(s) for s in sessions)
+    with st.container(key=f'day_card_{colour}_{tid}'):
+        with st.expander(f"{times}\u2003**{todo['title'] or ''}**".replace('~', '\\~'),
+                         expanded=st.session_state.get('_home_open') == tid):
+            quest_card(todo, sessions)  # 분류, 중요/보통 · 길이 · 장소, 세부 할 일, 노트
+            home_edit(tid, sessions)
+
+
+def home_edit(tid, sessions):
+    """The form inside a 오늘 card: date, start and length of each session, or removing that one session."""
     snapshot = todo_editor.todo_snapshot(tid)
     if snapshot is None or snapshot['progress'] == '완료':
         return
     rows = {row['id']: row for row in todo_editor.schedule_rows(tid)}
-    # [일정 수정] under an overlapping card opens this panel.
-    with st.expander('수정', expanded=st.session_state.get('_home_open') == tid):
-        for session in sessions:
-            original = rows.get(session['id'])
-            if original is None or session.get('quest_type') == '완료':
-                continue
-            with st.form(f"home_session_{original['id']}"):
-                st.caption('이 일정 · ' + format_session_interval(original))
-                when, start, length = st.columns(3)
-                day = when.date_input('날짜', date.fromisoformat(original['work_date']), format='YYYY-MM-DD')
-                clock = start.time_input('시작', time.fromisoformat(original['start_time']), step=300)
-                minutes = length.number_input('분', min_value=5, max_value=1440, value=int(original['minutes']), step=10)
-                if st.form_submit_button('변경 제안 보기'):
-                    _home_propose(tid, lambda: todo_editor.prepare_schedule(
-                        snapshot, original, day.isoformat(), clock.strftime('%H:%M'), int(minutes),
-                        original['location'] or '', todo_editor.is_fixed(original['fixed'])))
-                    st.rerun()
-            st.button('이 일정 삭제', key=f"home_delete_{original['id']}",
-                      on_click=_home_propose, args=(tid, lambda o=original: todo_editor.propose_session_delete(snapshot, o)))
-        with st.form(f'home_todo_{tid}'):
-            title = st.text_input('제목', snapshot['title'] or '')
-            domains = list(agent.DOMAINS)
-            domain = st.selectbox('분류', domains, index=domains.index(snapshot['domain'])
-                                  if snapshot['domain'] in domains else 0, format_func=domain_label)
-            if st.form_submit_button('변경 제안 보기'):
-                _home_propose(tid, lambda: todo_editor.prepare_edit(snapshot, {'title': title, 'domain': domain}))
+    for session in sessions:
+        original = rows.get(session['id'])
+        if original is None or session.get('quest_type') == '완료':
+            continue
+        with st.form(f"home_session_{original['id']}"):
+            when, start, length = st.columns(3)
+            day = when.date_input('날짜', date.fromisoformat(original['work_date']), format='YYYY-MM-DD')
+            clock = start.time_input('시작', time.fromisoformat(original['start_time']), step=300)
+            minutes = length.number_input('분', min_value=5, max_value=1440, value=int(original['minutes']), step=10)
+            if st.form_submit_button('저장'):
+                _home_propose(tid, lambda: todo_editor.prepare_schedule(
+                    snapshot, original, day.isoformat(), clock.strftime('%H:%M'), int(minutes),
+                    original['location'] or '', todo_editor.is_fixed(original['fixed'])))
                 st.rerun()
+        st.button('이 일정 삭제', key=f"home_delete_{original['id']}",
+                  on_click=_home_propose, args=(tid, lambda o=original: todo_editor.propose_session_delete(snapshot, o)))
+
+
+def open_answer_screen(screen):
+    """UI 5단계: the button under a short answer opens the screen that shows the whole list."""
+    st.session_state.pop('_answer_screen', None)
+    if screen['page'] == 'calendar':
+        open_calendar_day(date.fromisoformat(screen['day']))
+        st.session_state['_requested_page'] = CALENDAR
+    elif screen['page'] == 'todo':
+        st.session_state['_requested_page'] = TODOS
+    else:
+        st.session_state['_goto_day'] = screen['day']
+        st.session_state['_requested_page'] = TODAY
 
 
 def go_to_offer(day):
@@ -566,13 +693,13 @@ def first_three():
         empty = '' if items else empty_message()
         now_text = now_line(items=items) if items else ''
     with st.container(border=True, key='first_three'):
-        st.markdown('**먼저 할 일**' + (f' {len(items)}개' if items else ''))
+        # UI 6단계: one line in order and one sentence about now, not a numbered list with reasons.
         if items:
+            order = ' → '.join(f"‘{html.escape(item['todo']['title'])}’" for item in items)
+            st.markdown(f'**먼저 할 일**\u2003{order}')
             st.caption(now_text)
-            st.markdown('\n'.join(f"{number}. **{item['todo']['title']}** — {' · '.join(item['reasons'][:2])}"
-                                   for number, item in enumerate(items, 1)))
-            st.caption('추천만 해요. 바꾸려면 카드의 수정을 누르거나 AI에게 말해 주세요.')
         else:
+            st.markdown('**먼저 할 일**')
             st.caption(empty)
 
 
@@ -582,8 +709,7 @@ def today_view():
     if goto:
         st.session_state['quest_date'] = date.fromisoformat(goto)
     st.session_state.setdefault('quest_date', agent.korea_now().date())
-    page_header(screen_title(st.session_state['quest_date']), '할 일과 일정')
-    day = st.date_input('날짜', key='quest_date')
+    day = day_header()
     alert = st.empty()  # '일정이 겹쳐요!' goes at the top, filled once the day is read
     if day == agent.korea_now().date():
         first_three()
@@ -609,13 +735,23 @@ def today_view():
     overlapping = {s['id'] for pair in pairs for s in pair}
     if pairs:
         alert.error(overlap_text(pairs, {tid: todo['title'] for tid, todo in todos.items()}))
+    # UI 8단계: less time between two places than the saved travel time: a soft line under the later card.
+    with agent.DB_LOCK:
+        gaps = travel_gaps([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'],
+                           lambda s: s.get('location') or todos[s['todo_id']]['location'] or '')
+    short = {}
+    for _first, second, origin, destination, need, gap in gaps:
+        short.setdefault(second['todo_id'], []).append(
+            travel_note(origin, destination, need, gap, todos[second['todo_id']]['title']))
     if remaining:
         for tid in remaining:
-            quest_card(todos[tid], sessions_by_todo[tid])
+            day_card(todos[tid], sessions_by_todo[tid])
+            for note in short.get(tid, ()):
+                st.caption(f':material/directions_walk: {note}')
             if any(s['id'] in overlapping for s in sessions_by_todo[tid]):
+                # [일정 수정] under an overlapping card opens it.
                 st.button('일정 수정', key=f'overlap_edit_{tid}', type='primary', use_container_width=True,
                           on_click=st.session_state.__setitem__, args=('_home_open', tid))
-            home_edit(tid, sessions_by_todo[tid])
     elif done:
         st.success('이 날짜의 일정을 모두 끝냈어.')
     else:
@@ -634,7 +770,6 @@ def today_view():
             quest_card(todos[selected], [], date_label=dates[selected])
 
 
-VOICE_HINT = "말로 입력: '음성인식 입력'을 누르고 말한 뒤 '음성인식 완료'를 누르세요."
 VOICE_EMPTY = '잘 안 들렸어요. 마이크 가까이에서 다시 말해 주세요.'
 
 
@@ -649,15 +784,15 @@ def _voice_clear():
     st.session_state.pop('_voice_text', None)
 
 
-def voice_input(box):
-    """Under the chat: record, turn into text on this laptop, let the user check it, then send."""
+def voice_input(box, check=None):
+    """🎤 beside the chat input: record, turn into text on this laptop, let the user check it, then send."""
     if not speech.available():
         return
     from streamlit_mic_recorder import mic_recorder
-    box.caption(VOICE_HINT)
     with box:
-        audio = mic_recorder(start_prompt='음성인식 입력', stop_prompt='음성인식 완료', just_once=True,
+        audio = mic_recorder(start_prompt='🎤', stop_prompt='⏹', just_once=True,
                              use_container_width=True, key='voice')
+    box = check or box  # the recognised text and its buttons go under the input
     if audio:
         with box, st.spinner('알아듣는 중…'):
             try:
@@ -675,6 +810,22 @@ def voice_input(box):
         clear.button('지우기', key='voice_clear', on_click=_voice_clear, use_container_width=True)
 
 
+def _set_chat_open(value):
+    st.session_state['chat_open'] = value
+
+
+def ai_button():
+    """The round [AI] button above the tab bar; it opens the chat sheet and is hidden while the sheet is open."""
+    if not st.session_state.get('chat_open'):
+        with st.container(key='ai_fab'):
+            st.button('AI', key='ai_open', help='AI로 일정 관리', on_click=_set_chat_open, args=(True,))
+
+
+def chat_md(text):
+    """Two '~' in one sentence ('14:00~15:00 …, 18:00~18:30 …') would be struck through in Markdown."""
+    return str(text).replace('~', '\\~')
+
+
 def chat_history():
     log = st.session_state.chat_log
     older, recent = log[:-CHAT_RECENT], log[-CHAT_RECENT:]
@@ -682,152 +833,168 @@ def chat_history():
         with st.expander(f'이전 대화 {len(older)}개'):
             for role, message in older:
                 with st.chat_message(role):
-                    st.markdown(message)
+                    st.markdown(chat_md(message))
     for role, message in recent:
         with st.chat_message(role):
-            st.markdown(message)
+            st.markdown(chat_md(message))
 
 
 if page == TODAY:
-    # Wide screens: the day on the left, the chat beside it. Phones stack them (day first) and get
-    # a floating button that jumps down to the chat.
-    st.markdown('<a class="chat-jump" href="#ai-chat">AI에게 말하기</a>', unsafe_allow_html=True)
-    schedule_col, chat_col = st.columns([7, 3], gap='large')
-    with schedule_col:
-        today_view()
-    chat_panel = chat_col.container(key='chat_panel')
-    chat_panel.markdown('<div id="ai-chat"></div>\n\n##### AI에게 말하기', unsafe_allow_html=True)
-    example = st.session_state.pop('_example', None) or st.session_state.pop('_voice_send', None)
-    examples = chat_panel.container()
-    conversation = chat_panel.container()  # drawn above the input even though it is filled after reading it
-    # Inline, not pinned: a pinned chat input makes the page open scrolled to the bottom.
-    user_text = chat_panel.container().chat_input('예: 내일 오후 6시에 운동할 거야') or example
-    voice_input(chat_panel.container(key='voice_box'))
-    if not st.session_state.chat_log and not user_text and not st.session_state.agent_ctx.pending:
-        examples.caption('일정 등록, 옮기기, 길이 바꾸기, 삭제, 완료를 평소 말투로 말하면 돼요. '
-                         '작은 변경은 바로 저장하고 [되돌리기]로 되돌릴 수 있어요. 삭제처럼 큰 변경은 먼저 확인을 받아요.')
-        examples.markdown('**이렇게 말해보세요**')
-        for number, sample in enumerate(EXAMPLES):
-            examples.button(sample, key=f'example_{number}', use_container_width=True,
-                            on_click=st.session_state.__setitem__, args=('_example', sample))
-    with conversation:
-        chat_history()
-        edit_answer = st.session_state.pop('_chat_edit_answer', None)
-        edit_widget = st.session_state.get('_chat_edit_widget')
-        if edit_answer and edit_widget and edit_answer[0] == edit_widget[2]:
-            user_text = edit_answer[1]
-        undo_click = st.session_state.pop('_undo_click', None)
-        if undo_click is not None and undo_click is st.session_state.agent_ctx.last_change:
-            user_text = '되돌려줘'
-        decision = st.session_state.pop('_button_decision', None)
-        detail_form = st.session_state.pop('_detail_form', None)
-        if detail_form and detail_form[0] != st.session_state.agent_ctx.detail_offer:
-            detail_form = None  # the offer expired (another turn came first)
-        registration_value = False
-        if (decision and len(decision) == 4 and decision[0] is st.session_state.agent_ctx.pending
-                and decision[1] is st.session_state.agent_ctx.registration_question):
-            user_text, registration_value = decision[2:]
-        if detail_form:
-            names = [name.strip() for name in detail_form[1] if name.strip()]
-            user_text = ' / '.join(part for part in (names and '세부 할 일: ' + ', '.join(names),
-                                                     detail_form[2].strip() and '노트: ' + detail_form[2].strip())
-                                   if part) or '세부 할 일 입력'
-        if user_text or registration_value:
-            # A value picked in the proposal form is shown in the words of the screen ('공부', not 'Class Study').
-            display_text = (plain(user_text) if registration_value else user_text) or '값 지우기'
-            st.session_state.chat_log.append(('user', display_text))
-            with st.chat_message('user'):
-                st.markdown(display_text)
-            with st.chat_message('assistant'):
-                try:
-                    # SQLite 단일 연결을 보호하고, 기존 CLI 출력은 UI 메시지로만 캡처한다.
-                    import io
-                    from contextlib import redirect_stdout
-                    output = io.StringIO()
-                    offer = st.session_state.pop('_offer_day', None)
-                    if (offer and user_text and not registration_value and not st.session_state.agent_ctx.pending
-                            and user_text.strip().lower().rstrip('.!') in YES_WORDS | {'이동', '이동해', '이동해줘'}):
-                        # '응' to "화면도 … 이동할까요?": the screen moves, nothing else changes.
-                        result = {'status': 'navigate', 'day': offer,
-                                  'message': f'화면을 {with_ro(screen_title(offer))} 바꿨어요.'}
-                    else:
-                        with agent.DB_LOCK, redirect_stdout(output):
-                            result = (detail_form_turn(st.session_state.agent_ctx, *detail_form) if detail_form else
-                                      agent_turn_v26(user_text, st.session_state.agent_ctx, registration_value=registration_value))
-                    # 도구 실행의 stdout이나 Ollama의 추론 텍스트를 채팅으로 출력하지 않는다.
-                    if result is None:
-                        response = '입력 내용을 다시 확인해 줘.'
-                    elif result.get('status') == 'awaiting_user_approval':
-                        proposal = st.session_state.agent_ctx.pending or {}
-                        if proposal.get('conflict_move'):
-                            instruction = '승인하면 이 일정을 옮기고 새 할 일을 함께 등록해.'
-                        elif proposal.get('action') in CREATE_FIELDS:
-                            instruction = '승인하면 할 일 목록에 추가돼.'
-                        else:
-                            instruction = '아래 버튼을 누르거나 **응** 또는 **취소**라고 말해줘.'
-                        response = ('**변경 제안 (아직 저장되지 않음)**\n\n'
-                                    + (result.get('summary') or result.get('pending') or '')
-                                    + '\n\n' + instruction)
-                    else:
-                        response = (result.get('button_prompt') or result.get('question')
-                                    or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.')
-                    response = plain(response)  # no internal ID numbers or jargon on screen
-                    looked = read_day(user_text) if result and result.get('status') == 'answered' else None
-                    shown_day = st.session_state.get('quest_date') or agent.korea_now().date()
-                    if looked and looked != shown_day.isoformat():
-                        # The answer is in the chat; the screen moves only if the user wants it to.
-                        st.session_state['_offer_day'] = looked
-                        response += f'\n\n화면도 {with_ro(screen_title(looked))} 이동할까요?'
-                    if '(T)' in response and not st.session_state.get('_t_hint'):
-                        st.session_state['_t_hint'] = True  # explained once per visit
-                        response += '\n\n_(T) = 다음 날_'
-                    st.markdown(response)
-                    st.session_state.chat_log.append(('assistant', response))
-                    if result and result.get('status') == 'calendar_ready':
-                        if result.get('calendar_scope') == '전체 TODO 목록':
-                            open_calendar_day(st.session_state.get('_cal_day') or agent.korea_now().date(),
-                                              scope='전체 TODO 목록')
-                        elif result.get('calendar_day'):
-                            open_calendar_day(date.fromisoformat(result['calendar_day']))
-                        st.session_state['_cal_from_chat'] = True
-                        st.session_state['_requested_page'] = CALENDAR
-                        st.rerun()
-                    if result and result.get('status') in ('committed', 'undone'):
-                        st.rerun()  # redraw the day's cards above with the saved change
-                    if result and result.get('status') == 'navigate':
-                        st.session_state['_goto_day'] = result['day']
-                        st.rerun()  # the day's cards above are drawn before the chat
-                except Exception as exc:
-                    st.error(f'처리 중 오류: {exc}')
-                    st.session_state.chat_log.append(('assistant', f'처리 중 오류: {exc}'))
-        offer_day = st.session_state.get('_offer_day')
-        if offer_day and not st.session_state.agent_ctx.pending:
-            st.button('이동', key=f'offer_go_{offer_day}', type='primary', on_click=go_to_offer, args=(offer_day,))
-        pending = st.session_state.agent_ctx.pending
-        widget = st.session_state.get('_proposal_widget')
-        if pending:
-            question = st.session_state.agent_ctx.registration_question
-            if not widget or len(widget) != 3 or widget[0] is not pending or widget[1] is not question:
-                widget = (pending, question, uuid4().hex)
-                st.session_state['_proposal_widget'] = widget
-            if (question or {}).get('kind') == 'edit_create':
-                registration_edit_controls(pending, question, widget[2])
-            else:
-                creating = pending['action'] in CREATE_FIELDS
-                actions = [('승인', '응'), *([('정정', '정정')] if creating else []), ('취소', '취소')]
-                with st.container(key='create_proposal_actions' if creating else 'proposal_actions'):
-                    for column, (label, answer) in zip(st.columns(len(actions)), actions):
-                        column.button(label, key=f'{widget[2]}_{answer}', type='primary' if label == '승인' else 'secondary',
-                                      use_container_width=True, on_click=choose_proposal, args=(pending, question, answer))
-        else:
-            st.session_state.pop('_proposal_widget', None)
-            undo_button(st.session_state.agent_ctx)
-        detail_offer_form(st.session_state.agent_ctx)
-        chat_edit_controls(st.session_state.agent_ctx)
-
+    today_view()
 elif page == CALENDAR:
     render_calendar(quest_card, todo_edit_fields)
-
 else:
-    from todo_list_ui import render_todo_list
-    render_todo_list(todo_edit_fields, todo_details_html)
+    from quest_ui import render_quest  # UI 7단계: 급한 일 3개, the place map, then the full list folded
+    render_quest(todo_edit_fields, todo_details_html)
+
+# UI 4단계: the chat is a bottom sheet opened by the round [AI] button, the same on every screen.
+ai_button()
+chat_panel = st.container(key='chat_sheet')
+if not st.session_state.get('chat_open'):
+    # Closed: kept on the page (its widgets keep their state) but out of sight.
+    st.markdown('<style>.st-key-chat_sheet{display:none!important}</style>', unsafe_allow_html=True)
+head_title, head_new, head_close = chat_panel.columns([5, 2, 1], vertical_alignment='center')
+head_title.markdown('**AI**')
+head_new.button('새 채팅', key='new_chat', icon=':material/refresh:', on_click=reset_chat,
+                help='현재 대화의 초안과 승인 대기 제안을 비웁니다.')
+head_close.button('', key='ai_close', icon=':material/close:', help='닫기', on_click=_set_chat_open, args=(False,))
+example = st.session_state.pop('_example', None) or st.session_state.pop('_voice_send', None)
+examples = chat_panel.container()
+conversation = chat_panel.container(key='chat_scroll')  # only this part scrolls; filled after reading the input
+input_col, mic_col = chat_panel.columns([6, 1], vertical_alignment='bottom', gap='small')
+user_text = input_col.chat_input('AI로 일정 관리해 보세요') or example
+voice_input(mic_col.container(key='voice_box'), chat_panel.container(key='voice_check'))
+if not st.session_state.chat_log and not user_text and not st.session_state.agent_ctx.pending:
+    examples.caption('평소 말투로 말하면 돼요. 작은 변경은 바로 저장하고 [되돌리기]로 되돌릴 수 있어요.')
+    for number, sample in enumerate(EXAMPLES):
+        examples.button(sample, key=f'example_{number}', use_container_width=True,
+                        on_click=st.session_state.__setitem__, args=('_example', sample))
+with conversation:
+    chat_history()
+    edit_answer = st.session_state.pop('_chat_edit_answer', None)
+    edit_widget = st.session_state.get('_chat_edit_widget')
+    if edit_answer and edit_widget and edit_answer[0] == edit_widget[2]:
+        user_text = edit_answer[1]
+    undo_click = st.session_state.pop('_undo_click', None)
+    if undo_click is not None and undo_click is st.session_state.agent_ctx.last_change:
+        user_text = '되돌려줘'
+    decision = st.session_state.pop('_button_decision', None)
+    detail_form = st.session_state.pop('_detail_form', None)
+    if detail_form and detail_form[0] != st.session_state.agent_ctx.detail_offer:
+        detail_form = None  # the offer expired (another turn came first)
+    registration_value = False
+    if (decision and len(decision) == 4 and decision[0] is st.session_state.agent_ctx.pending
+            and decision[1] is st.session_state.agent_ctx.registration_question):
+        user_text, registration_value = decision[2:]
+    if detail_form:
+        names = [name.strip() for name in detail_form[1] if name.strip()]
+        user_text = ' / '.join(part for part in (names and '세부 할 일: ' + ', '.join(names),
+                                                 detail_form[2].strip() and '노트: ' + detail_form[2].strip())
+                               if part) or '세부 할 일 입력'
+    if user_text or registration_value:
+        # A value picked in the proposal form is shown in the words of the screen ('공부', not 'Class Study').
+        display_text = (plain(user_text) if registration_value else user_text) or '값 지우기'
+        st.session_state.chat_log.append(('user', display_text))
+        st.session_state.pop('_answer_screen', None)  # a screen button belongs to the last answer only
+        with st.chat_message('user'):
+            st.markdown(chat_md(display_text))
+        with st.chat_message('assistant'):
+            try:
+                # SQLite 단일 연결을 보호하고, 기존 CLI 출력은 UI 메시지로만 캡처한다.
+                import io
+                from contextlib import redirect_stdout
+                output = io.StringIO()
+                offer = st.session_state.pop('_offer_day', None)
+                if (offer and user_text and not registration_value and not st.session_state.agent_ctx.pending
+                        and user_text.strip().lower().rstrip('.!') in YES_WORDS | {'이동', '이동해', '이동해줘'}):
+                    # '응' to "화면도 … 이동할까요?": the screen moves, nothing else changes.
+                    result = {'status': 'navigate', 'day': offer,
+                              'message': f'화면을 {with_ro(screen_title(offer))} 바꿨어요.'}
+                else:
+                    with agent.DB_LOCK, redirect_stdout(output):
+                        result = (detail_form_turn(st.session_state.agent_ctx, *detail_form) if detail_form else
+                                  agent_turn_v26(user_text, st.session_state.agent_ctx, registration_value=registration_value))
+                # 도구 실행의 stdout이나 Ollama의 추론 텍스트를 채팅으로 출력하지 않는다.
+                if result is None:
+                    response = '입력 내용을 다시 확인해 줘.'
+                elif result.get('status') == 'awaiting_user_approval':
+                    proposal = st.session_state.agent_ctx.pending or {}
+                    if proposal.get('conflict_move'):
+                        instruction = '승인하면 이 일정을 옮기고 새 할 일을 함께 등록해.'
+                    elif proposal.get('action') in CREATE_FIELDS:
+                        instruction = '승인하면 할 일 목록에 추가돼.'
+                    else:
+                        instruction = '아래 버튼을 누르거나 **응** 또는 **취소**라고 말해줘.'
+                    response = ('**변경 제안 (아직 저장되지 않음)**\n\n'
+                                + (result.get('summary') or result.get('pending') or '')
+                                + '\n\n' + instruction)
+                else:
+                    response = (result.get('button_prompt') or result.get('question')
+                                or result.get('message') or '요청을 처리하지 못했어. 다시 알려줘.')
+                response = plain(response)  # no internal ID numbers or jargon on screen
+                if result and result.get('screen'):
+                    st.session_state['_answer_screen'] = result['screen']  # UI 5단계: [캘린더에서 보기] …
+                looked = read_day(user_text) if result and result.get('status') == 'answered' else None
+                shown_day = st.session_state.get('quest_date') or agent.korea_now().date()
+                if looked and looked != shown_day.isoformat():
+                    # The answer is in the chat; the screen moves only if the user wants it to.
+                    st.session_state['_offer_day'] = looked
+                    response += f'\n\n화면도 {with_ro(screen_title(looked))} 이동할까요?'
+                if '(T)' in response and not st.session_state.get('_t_hint'):
+                    st.session_state['_t_hint'] = True  # explained once per visit
+                    response += '\n\n_(T) = 다음 날_'
+                st.markdown(chat_md(response))
+                st.session_state.chat_log.append(('assistant', response))
+                if result and result.get('status') == 'calendar_ready':
+                    if result.get('calendar_scope') == '전체 TODO 목록':
+                        open_calendar_day(st.session_state.get('_cal_day') or agent.korea_now().date(),
+                                          scope='전체 TODO 목록')
+                    elif result.get('calendar_day'):
+                        open_calendar_day(date.fromisoformat(result['calendar_day']))
+                    st.session_state['_cal_from_chat'] = True
+                    st.session_state['_requested_page'] = CALENDAR
+                    st.rerun()
+                if result and result.get('status') in ('committed', 'undone'):
+                    st.rerun()  # redraw the day's cards above with the saved change
+                if result and result.get('status') == 'navigate':
+                    st.session_state['_goto_day'] = result['day']
+                    st.rerun()  # the day's cards above are drawn before the chat
+            except Exception as exc:
+                st.error(f'처리 중 오류: {exc}')
+                st.session_state.chat_log.append(('assistant', f'처리 중 오류: {exc}'))
+    offer_day = st.session_state.get('_offer_day')
+    if offer_day and not st.session_state.agent_ctx.pending:
+        st.button('이동', key=f'offer_go_{offer_day}', type='primary', on_click=go_to_offer, args=(offer_day,))
+    answer_screen = st.session_state.get('_answer_screen')
+    if answer_screen and not st.session_state.agent_ctx.pending and not offer_day:
+        st.button(answer_screen['label'], key=f"screen_{answer_screen['page']}_{len(st.session_state.chat_log)}",
+                  icon=':material/open_in_new:', on_click=open_answer_screen, args=(answer_screen,))
+    pending = st.session_state.agent_ctx.pending
+    widget = st.session_state.get('_proposal_widget')
+    if pending:
+        question = st.session_state.agent_ctx.registration_question
+        if not widget or len(widget) != 3 or widget[0] is not pending or widget[1] is not question:
+            widget = (pending, question, uuid4().hex)
+            st.session_state['_proposal_widget'] = widget
+        if (question or {}).get('kind') == 'edit_create':
+            registration_edit_controls(pending, question, widget[2])
+        else:
+            creating = pending['action'] in CREATE_FIELDS
+            actions = [('승인', '응'), *([('정정', '정정')] if creating else []), ('취소', '취소')]
+            with st.container(key='create_proposal_actions' if creating else 'proposal_actions'):
+                for column, (label, answer) in zip(st.columns(len(actions)), actions):
+                    column.button(label, key=f'{widget[2]}_{answer}', type='primary' if label == '승인' else 'secondary',
+                                  use_container_width=True, on_click=choose_proposal, args=(pending, question, answer))
+    else:
+        st.session_state.pop('_proposal_widget', None)
+        undo_button(st.session_state.agent_ctx)
+    detail_offer_form(st.session_state.agent_ctx)
+    chat_edit_controls(st.session_state.agent_ctx)
+if st.session_state.get('chat_open') and st.session_state.chat_log:
+    # Show the newest message: scroll the sheet's conversation to its end after each turn.
+    import streamlit.components.v1 as components
+    with st.container(key='chat_autoscroll'):
+        components.html(f"""<script>/* {len(st.session_state.chat_log)} */
+const go = () => {{ const box = window.parent.document.querySelector('.st-key-chat_scroll');
+  if (box) box.scrollTop = box.scrollHeight; }};
+[0, 150, 500, 1200].forEach(ms => setTimeout(go, ms));</script>""", height=0)

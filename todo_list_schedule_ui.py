@@ -4,7 +4,8 @@ from datetime import date, time
 import streamlit as st
 
 from agent import todo_editor
-from agent.daily_range import is_daily
+from agent.actions import length_text
+from agent.daily_range import day_text, is_daily
 from database.connection import korea_now
 from services.calendar import format_session_interval
 
@@ -62,8 +63,9 @@ def basic_fields(todo, container):
 
 
 def session_label(row):
+    """'12월 15일(화) · 19:00–04:00 (다음 날) · 9시간' (UI 1단계: words instead of 2026-12-15 and 540분)."""
     span = format_session_interval(row).replace('~', '–').replace('(T)', ' (다음 날)')
-    return f"{row['work_date']} · {span} · {row['minutes']}분"
+    return f"{day_text(row['work_date'])} · {span} · {length_text(row['minutes'])}"
 
 
 def nearest(rows):

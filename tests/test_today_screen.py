@@ -2,7 +2,7 @@
 import os
 os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
 from contextlib import closing
-from datetime import timedelta
+from datetime import time, timedelta
 import os
 from pathlib import Path
 import sqlite3
@@ -83,21 +83,21 @@ def main():
             assert len(rows("todo")) == len(before[0]) + 1
             assert any("등록했어" in message for role, message in app.session_state.chat_log if role == "assistant")
 
-            # 4b. 수정 under a card: a proposal first, saved only after 승인; 분류 is shown in Korean.
+            # 4b. 수정 under a card: only the time form now (UI 1단계 removed the 제목·분류 form; that is edited on
+            # the 할 일 screen). With TODO_AGENT_UNDO=0 the change waits for 승인; the button reads 저장.
             before = rows("todo"), rows("work_sessions")
-            domain_box = next(s for s in app.selectbox if s.label == "분류")
-            assert "Careers" in domain_box.options or "진로·일" in domain_box.options
-            domain_box.set_value("Class Study")
-            proposals = [b for b in app.button if b.label == "변경 제안 보기"]
-            proposals[1].click().run()  # card order: 보고서 마무리 (session form, 할 일 form), then 합창 연습
+            assert not any(s.label == "분류" for s in app.selectbox), "no 분류 field inside the card"
+            assert not any(b.label == "변경 제안 보기" for b in app.button)
+            start_box = next(t for t in app.time_input if t.label == "시작")
+            start_box.set_value(time(6, 5))
+            next(b for b in app.button if b.label == "저장").click().run()
             assert not app.exception, app.exception
-            shown = "\n".join(m.value for m in app.main.markdown)
-            assert "진로·일 → 공부" in shown and "Careers" not in shown, shown
+            assert any("변경 제안" in m.value for m in app.main.markdown)
             assert (rows("todo"), rows("work_sessions")) == before, "nothing is saved before approval"
             next(b for b in app.button if b.label == "승인").click().run()
             assert not app.exception, app.exception
-            with closing(sqlite3.connect(path)) as conn:
-                assert conn.execute("SELECT domain FROM todo WHERE id=31").fetchone()[0] == "Class Study"
+            assert rows("work_sessions") != before[1] and any(r[3] == "06:05" for r in rows("work_sessions")), rows("work_sessions")
+            before = rows("todo"), rows("work_sessions")
             # Removing one session asks once more; 취소 keeps it.
             next(b for b in app.button if b.label == "이 일정 삭제").click().run()
             assert not app.exception, app.exception
@@ -116,7 +116,7 @@ def main():
             assert app.date_input(key="quest_date").value == day, "the screen moves only when asked"
             next(b for b in app.button if b.label == "이동").click().run()
             assert not app.exception, app.exception
-            assert app.date_input(key="quest_date").value == today and app.title[0].value == "오늘"
+            assert app.date_input(key="quest_date").value == today and app.title[0].value.startswith("오늘 · ")
             # Already on that day: no question.
             app.chat_input[0].set_value("오늘 일정 보여줘").run()
             assert "이동할까요" not in app.session_state.chat_log[-1][1]

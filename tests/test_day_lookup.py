@@ -78,11 +78,10 @@ def main():
             result = controller.agent_turn_v26(weekday_text, ctx)
             assert result['status'] == 'answered', result
             answer = result['message']
-            # '내일 12월 10일(목) 일정이에요.' when Thursday is tomorrow.
-            assert f'{label} 일정이에요.' in answer.splitlines()[0], answer
-            assert '1. 14:00~15:00 교수님 면담 (60분) · 연구실' in answer, answer
-            assert '2. 22:15~01:15(T) 데이터베이스 공부 (180분)' in answer, answer
-            assert '끝낸 일정: 07:00~07:30 운동 (30분)' in answer, answer
+            # UI 5단계: '내일 12월 10일(목) 일정은 2개예요. …' in a sentence, not a numbered list.
+            assert f'{label} 일정은 2개예요.' in answer, answer
+            assert '14:00~15:00 교수님 면담, 22:15~01:15(T) 데이터베이스 공부예요.' in answer, answer
+            assert '끝낸 일정도 1개 있어요.' in answer and '\n' not in answer, answer
             assert not re.search(r'습니다|\d{4}-\d{2}-\d{2}|ID', answer), answer
             # The numbers are the chat's list targets, so '1번 옮겨줘' can follow.
             assert [r["id"] for r in ctx.last_displayed_list["items"]] == [12, 11], ctx.last_displayed_list

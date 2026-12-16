@@ -77,11 +77,12 @@ def plan_deadline(todo, changes):
         if _start(s) <= now:
             raise AgentError(f"이미 시작한 회차 ID:{s['id']}는 옮길 수 없어. 마감일을 다시 확인해 줘.")
     ids = {s['id'] for s in late}
-    rows = db.execute("""SELECT s.* FROM work_sessions s JOIN todo t ON t.id=s.todo_id
+    rows = db.execute("""SELECT s.*, t.location AS todo_location FROM work_sessions s JOIN todo t ON t.id=s.todo_id
         WHERE t.canceled=0 AND t.progress!='완료' AND s.work_date<=?
         AND (s.work_date>=? OR s.minutes>1440)""",
                       (cutoff.date().isoformat(), (now.date() - timedelta(days=1)).isoformat()))
-    blocks = [(_start(s), _start(s) + timedelta(minutes=s['minutes']), s['location'])
+    # UI 8단계: a session without its own place is at its TODO's 기본 장소.
+    blocks = [(_start(s), _start(s) + timedelta(minutes=s['minutes']), s['location'] or s['todo_location'] or '')
               for s in rows if s['id'] not in ids]
     repeats = db.execute("""SELECT * FROM todo t WHERE canceled=0 AND progress!='완료'
         AND periodicity IN ('매일','매주') AND start_time!=''
@@ -97,6 +98,7 @@ def plan_deadline(todo, changes):
 
 
 def _place_sessions(todo, late, cutoff, earliest, blocks, repeats, travel, pack_latest):
+    place = lambda s: s['location'] or todo['location'] or ''  # noqa: E731
     shift = max(0, (_start(late[-1]).date() - cutoff.date()).days)
     moves = []
     latest_end = cutoff
@@ -116,9 +118,9 @@ def _place_sessions(todo, late, cutoff, earliest, blocks, repeats, travel, pack_
                     virtual.extend((midnight + timedelta(minutes=b['start']), midnight + timedelta(minutes=b['end']),
                                     b['location']) for b in recurring_blocks(d, repeats, todo['id']))
                 start = _free_start(day, datetime.combine(day, original.time()), duration,
-                                    earliest, latest_end, blocks + virtual, s['location'], travel, pack_latest)
+                                    earliest, latest_end, blocks + virtual, place(s), travel, pack_latest)
                 if start is not None:
-                    blocks.append((start, start + duration, s['location']))
+                    blocks.append((start, start + duration, place(s)))
                     moves.append({'session_id': s['id'], 'date': start.date().isoformat(),
                                   'time': start.strftime('%H:%M')})
                     latest_end = start

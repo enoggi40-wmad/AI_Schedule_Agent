@@ -149,7 +149,7 @@ class Client:
                     if kind == "radio" and element.radio.HasField("raw_value"):
                         self.radio_value = element.radio.raw_value
                 elif kind == "markdown":
-                    self.markdown.append(element.markdown.body)
+                    self.markdown.append(element.markdown.body.replace('\\~', '~'))  # the chat escapes '~' (UI 5단계)
                 elif kind == "dataframe" and not self.table_rows:
                     # The TODO table comes first; the per-TODO checklist editors follow it.
                     import pyarrow as pa
@@ -187,7 +187,7 @@ async def verify_clients(port, database, report):
         midnight_end = "23:30~00:30"  # shown as 00:30(T): (T) = the next day
         check("two WebSocket sessions have distinct IDs", a.session_id and b.session_id and a.session_id != b.session_id)
         await a.run(text="오늘 일정 보여줘")
-        check("chat reads the exact 240-minute interval", "16:00~20:00 졸업작품제작 (240분)" in a.markdown[-1], "MEDIUM")
+        check("chat reads the exact 240-minute interval", "16:00~20:00 졸업작품제작" in a.markdown[-1], "MEDIUM")  # UI 5단계
         check("chat renders a next-day end", midnight_end + "(T)" in a.markdown[-1], "MEDIUM")
         await a.run(page=CALENDAR)
         calendar = "\n".join(text for text in a.markdown if 'class="cal-events"' in text)

@@ -31,7 +31,7 @@ def instant(pending):
     if action == 'create_session':
         return not args.get('allow_overlap')
     if action == 'reschedule_session':
-        return 'moves' not in args and not args.get('allow_overlap')
+        return 'moves' not in args and not args.get('allow_overlap') and not args.get('allow_travel')
     if action in ('update_todo', 'update_todo_details'):
         changes = args.get('changes') or {}
         return not args.get('moves') and not changes.keys() & {'deadline', 'deadline_time', 'canceled'}

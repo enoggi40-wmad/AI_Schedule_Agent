@@ -491,10 +491,14 @@ def _create(ctx, p, text):
     fields = {'title': title, 'scheduled_request': True, 'date': day, 'time': clock}
     if minutes:
         fields['minutes'] = minutes
+    from services.places import named_place
+    place = named_place(text)  # UI 8단계: '학교에서 스터디' with 학교 on the map: travel time counts
+    if place:
+        fields['location'] = place
     if p['deadline'] and not day:
         args = {'title': title, 'content': '', 'domain': _registration_domain(title, None),
                 'deadline': p['deadline'], 'deadline_time': '', 'date': '', 'time': '', 'minutes': 0,
-                'location': '', 'project': '', 'fixed': False}
+                'location': place, 'project': '', 'fixed': False}
         stage_single_creation(args, ctx)
         return _staged(ctx) if ctx.pending else None
     if not clock and not (day and _user_evidence(text)['ambiguous_hour']):
@@ -515,7 +519,7 @@ def _create(ctx, p, text):
         fields.pop('time')
         return _ask_create(ctx, fields, f'{reason} 다른 시작 시간을 알려 주세요.')
     args = {'title': title, 'content': '', 'domain': _registration_domain(title, None), 'deadline': '',
-            'deadline_time': '', 'date': day, 'time': clock, 'minutes': minutes, 'location': '',
+            'deadline_time': '', 'date': day, 'time': clock, 'minutes': minutes, 'location': place,
             'project': '', 'fixed': False}
     result = stage_single_creation(args, ctx)
     if result.get('status') == 'needs_information':

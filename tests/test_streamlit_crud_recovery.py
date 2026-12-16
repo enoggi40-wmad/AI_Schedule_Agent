@@ -95,7 +95,8 @@ async def verify_recovery(port, database, report):
                         assert "변경 제안" in response and title in response and "사람·관계" in response, response  # Relationship, in plain words
                     elif operation == "read":
                         response = await send("TODO 목록 보여줘")
-                        assert original in response and "변경 제안" not in response, response
+                        # UI 5단계: a count and a button to the list screen, not every title.
+                        assert "할 일이" in response and "개 있어요" in response and "변경 제안" not in response, response
                         response = await send("응")
                         assert "아직 저장되지 않음" not in response, response
                     elif operation == "update":

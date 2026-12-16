@@ -454,7 +454,7 @@ def main():
     assert ctx.pending["args"]["session_ids"] == [3] and snapshot(db) == initial
     assert dialogue_turn("취소", ctx)["status"] == "cancelled"
     result = dialogue_turn("오늘 일정 보여줘", ctx)
-    assert "2. 16:00~20:00 졸업작품제작 (240분)" in result["message"], result
+    assert "16:00~20:00 졸업작품제작" in result["message"], result  # UI 5단계: a sentence; '2번' still works
     assert dialogue_turn("2번 삭제해줘", ctx)["status"] == "awaiting_user_approval"
     assert ctx.pending["args"]["session_ids"] == [3] and snapshot(db) == initial
     assert dialogue_turn("응", ctx)["status"] == "committed"

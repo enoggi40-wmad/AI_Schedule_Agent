@@ -233,8 +233,8 @@ def run_case(case, mode, source, folder):
                    result.get("status") == "needs_information" and not ctx.pending)
         elif case == 16:
             result = turn(DISPLAY_DATE)
-            expect("agent 16:00 plus 240 minutes", "16:00~20:00" in result.get("message", "") and
-                   "240분" in result.get("message", ""), "MEDIUM")
+            # UI 5단계: the chat says the interval in a sentence; the minutes are on the screens below.
+            expect("agent 16:00 plus 240 minutes", "16:00~20:00" in result.get("message", ""), "MEDIUM")
             from streamlit.testing.v1 import AppTest
             from agent import api
             app = AppTest.from_file(str(source / "app.py")).run()

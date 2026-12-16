@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {color-scheme:dark; --accent:#8aa8ff; --muted:#abb5c8; --line:#323946; --card:#1d2129; --done:#5fd39a}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0;background:transparent;color:#edf1f9;font:15px/1.45 "Segoe UI","Malgun Gothic",sans-serif}
+button {font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.bar {display:flex;align-items:center;justify-content:space-between;margin:2px 0 8px}
+.bar h2 {margin:0;font-size:16px}
+.tools {display:flex;gap:6px}
+.pill {height:38px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);font-weight:700}
+.pill.on {background:var(--accent);border-color:var(--accent);color:#14161c}
+.plus {width:38px;padding:0;font-size:22px;line-height:1;background:var(--accent);border-color:var(--accent);color:#14161c}
+.box {display:flex;gap:6px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;
+ padding:8px 10px;margin-bottom:8px;flex-wrap:wrap}
+.box label {font-size:14px;font-weight:700}
+.box input {flex:1;min-width:90px;height:38px;border:1px solid #414b5b;border-radius:10px;background:#14161c;
+ color:inherit;padding:0 10px;font:inherit}
+.box input[type=number] {flex:0 0 80px;min-width:0}
+.box .go {height:38px;padding:0 14px;border:0;border-radius:10px;background:var(--accent);color:#14161c;font-weight:700}
+.box .no {height:38px;padding:0 12px;border:1px solid #414b5b;border-radius:10px;background:transparent}
+.box .del {height:38px;padding:0 12px;border:1px solid #6b3b3b;border-radius:10px;background:transparent;color:#ff9d9d}
+#map {position:relative;width:100%;height:300px;border-radius:18px;background:#ffffff;border:1px solid #e3e6ec;
+ overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#map.edit {border:2px dashed var(--accent);touch-action:none}
+#map svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#map line {stroke:#c9d3e6;stroke-width:3}
+.tag {position:absolute;transform:translate(-50%,-50%);font-size:12px;font-weight:700;color:#2f4f8f;background:#eef3fc;
+ border-radius:999px;padding:2px 8px;pointer-events:none;white-space:nowrap}
+.place {position:absolute;width:72px;height:72px;margin:-36px 0 0 -36px;border-radius:50%;border:1px solid #c9ced8;
+ background:#fff;color:#1c2230;font-size:13px;font-weight:700;line-height:1.2;padding:4px;
+ box-shadow:0 1px 3px rgba(0,0,0,.15);overflow-wrap:anywhere;word-break:keep-all}
+.place.sel {border:3px solid #2f6fd6;background:#eef3fc}
+.place.any {border-style:dashed}
+#map.edit .place {cursor:grab}
+.badge {position:absolute;min-width:22px;height:22px;border-radius:999px;color:#fff;font-size:12px;font-weight:700;
+ display:flex;align-items:center;justify-content:center;padding:0 6px;pointer-events:none;margin:-40px 0 0 14px}
+.hint {margin:6px 2px 0;font-size:13px;color:var(--muted)}
+.head {display:flex;align-items:baseline;justify-content:space-between;margin:14px 2px 6px}
+.head h3 {margin:0;font-size:16px}
+.head span {font-size:13px;color:var(--muted)}
+.meter {height:6px;background:#323946;border-radius:999px;overflow:hidden;margin:0 2px 10px}
+.meter div {height:6px;background:var(--done)}
+.row {background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:6px}
+.line {display:flex;align-items:center;gap:4px;padding:2px 2px 2px 0}
+.check {width:44px;height:44px;flex:none;border:0;background:transparent;display:flex;align-items:center;justify-content:center}
+.check span {width:24px;height:24px;border-radius:50%;border:2px solid #8b95a7;display:flex;align-items:center;
+ justify-content:center;font-size:14px;color:#14161c;font-weight:900}
+.row.done .check span {background:var(--done);border-color:var(--done)}
+.text {flex:1;min-width:0;display:flex;flex-direction:column}
+.text strong {font-weight:600;overflow-wrap:anywhere}
+.row.done strong {text-decoration:line-through;color:var(--muted)}
+.text small {font-size:12px;color:var(--muted)}
+.more {width:44px;height:44px;flex:none;border:0;background:transparent;color:var(--muted);font-size:20px}
+.menu, .choose {display:flex;flex-wrap:wrap;gap:6px;padding:2px 8px 10px 48px}
+.menu button, .choose button {height:36px;padding:0 12px;border:1px solid #414b5b;border-radius:10px;background:transparent}
+.menu .pl {border-color:var(--accent);color:var(--accent);font-weight:700}
+.menu .rm {border-color:#6b3b3b;color:#ff9d9d}
+.choose b {width:100%;font-size:13px}
+.choose button {border-radius:999px}
+.choose button.cur {border:2px solid var(--accent);color:var(--accent)}
+.empty {margin:2px;font-size:13px;color:var(--muted)}
+</style>
+<div id="app">
+  <div class="bar"><h2>퀘스트 지도</h2>
+    <div class="tools"><button class="pill" id="edit">편집</button><button class="pill plus" id="add" aria-label="장소 추가">+</button></div>
+  </div>
+  <div class="box" id="addBox" hidden>
+    <label for="newName">새 장소</label><input id="newName" maxlength="20" placeholder="예: 헬스장">
+    <button class="go" id="addGo">추가</button><button class="no" id="addNo">취소</button>
+  </div>
+  <div id="map"><svg aria-hidden="true"></svg></div>
+  <div class="box" id="askBox" hidden>
+    <label for="minutes" id="askTitle"></label>
+    <input id="minutes" type="number" min="1" max="1440" inputmode="numeric" placeholder="30"><span>분</span>
+    <button class="go" id="askGo">저장</button><button class="del" id="askDel" hidden>선 지우기</button>
+    <button class="no" id="askNo">취소</button>
+  </div>
+  <div class="box" id="rmBox" hidden>
+    <span id="rmText"></span><button class="del" id="rmGo">장소 지우기</button><button class="no" id="rmNo">취소</button>
+  </div>
+  <p class="hint" id="hint"></p>
+  <div class="head"><h3 id="selName"></h3><span id="selProgress"></span></div>
+  <div class="meter"><div id="selBar"></div></div>
+  <div id="rows" role="list"></div>
+</div>
+<script>
+// Reports what was tapped; the parent checks it, saves it and owns every confirmation.
+const $ = s => document.querySelector(s)
+const map = $('#map'), svg = map.querySelector('svg')
+let data = {places:[], links:[], todos:[]}, edit = false, first = null, ask = null, sel = null
+let menuFor = null, placeFor = null, drag = null, moved = false, height = 0
+function send(type, extra) {
+  window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:' + type, ...extra}, location.origin)
+}
+function emit(value) { send('setComponentValue', {dataType:'json', value:{...value, nonce:Date.now() + Math.random()}}) }
+function resize() {
+  const h = Math.ceil(document.querySelector('#app').getBoundingClientRect().height) + 4
+  if (h !== height) { height = h; send('setFrameHeight', {height:h}) }
+}
+function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
+function byName(name) { return data.places.find(p => p.name === name) }
+function hint() {
+  $('#hint').textContent = !edit ? '장소를 누르면 그곳의 할 일이 아래에 보여요.'
+    : first ? `‘${first}’에서 갈 다른 장소를 누르면 이동 시간을 적을 수 있어요.`
+    : '끌어서 옮기고, 두 장소를 차례로 누르면 이동 시간을 적어요. 할 일이 없는 장소는 두 번 누르면 지울 수 있어요.'
+}
+function drawMap() {
+  map.classList.toggle('edit', edit)
+  $('#edit').textContent = edit ? '완료' : '편집'
+  $('#edit').classList.toggle('on', edit)
+  map.querySelectorAll('.place,.badge,.tag').forEach(n => n.remove())
+  svg.replaceChildren()
+  const W = map.clientWidth, H = map.clientHeight
+  for (const l of data.links) {
+    const a = byName(l.a || '어디서나'), b = byName(l.b || '어디서나')
+    if (!a || !b) continue
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
+    line.setAttribute('x1', a.x * W); line.setAttribute('y1', a.y * H); line.setAttribute('x2', b.x * W); line.setAttribute('y2', b.y * H)
+    svg.append(line)
+    const tag = el('span', 'tag', l.minutes + '분')
+    tag.style.left = ((a.x + b.x) / 2 * W) + 'px'; tag.style.top = ((a.y + b.y) / 2 * H) + 'px'
+    map.append(tag)
+  }
+  for (const p of data.places) {
+    const b = el('button', 'place' + (p.name === '어디서나' ? ' any' : '') + ((edit ? first : sel) === p.name ? ' sel' : ''), p.name)
+    b.style.left = (p.x * W) + 'px'; b.style.top = (p.y * H) + 'px'
+    b.setAttribute('aria-label', `${p.name}, 남은 할 일 ${p.left}개`)
+    b.onpointerdown = e => { if (!edit) return; drag = {p, b, badge: null}; moved = false; b.setPointerCapture(e.pointerId) }
+    b.onpointermove = e => {
+      if (!drag || drag.p !== p) return
+      const box = map.getBoundingClientRect()
+      const x = Math.min(.95, Math.max(.05, (e.clientX - box.left) / box.width))
+      const y = Math.min(.92, Math.max(.08, (e.clientY - box.top) / box.height))
+      if (Math.abs(x - p.x) * W + Math.abs(y - p.y) * H > 3) moved = true
+      p.x = x; p.y = y
+      b.style.left = (x * W) + 'px'; b.style.top = (y * H) + 'px'
+      if (badge) { badge.style.left = b.style.left; badge.style.top = b.style.top }
+    }
+    b.onpointerup = () => {
+      if (drag && drag.p === p && moved) { emit({type:'move', name:p.name, x:p.x, y:p.y}); drawMap() }
+      drag = null
+    }
+    b.onclick = () => {
+      if (moved) { moved = false; return }
+      if (!edit) { sel = p.name; menuFor = placeFor = null; draw(); return }
+      if (p.name === '어디서나') { first = null; drawMap(); hint(); return }
+      if (first === p.name) {
+        first = null
+        if (!p.total) { $('#rmText').textContent = `‘${p.name}’을 지도에서 지울까요?`; $('#rmBox').hidden = false; $('#rmBox').dataset.name = p.name }
+        drawMap(); hint(); resize(); return
+      }
+      if (!first) { first = p.name; drawMap(); hint(); return }
+      const old = data.links.find(l => (l.a === first && l.b === p.name) || (l.b === first && l.a === p.name))
+      ask = {a: first, b: p.name}; first = null
+      $('#askTitle').textContent = `${ask.a} ↔ ${ask.b} 이동 시간`
+      $('#minutes').value = old ? old.minutes : ''
+      $('#askDel').hidden = !old
+      $('#askBox').hidden = false
+      drawMap(); hint(); resize(); $('#minutes').focus()
+    }
+    map.append(b)
+    const badge = el('span', 'badge', p.total && !p.left ? '끝' : String(p.left))
+    badge.style.background = p.total && !p.left ? '#2f8a55' : p.left ? '#b8401f' : '#6b7280'
+    badge.style.left = b.style.left; badge.style.top = b.style.top
+    map.append(badge)
+  }
+}
+function drawRows() {
+  const place = byName(sel) || data.places[0]
+  if (!place) return
+  sel = place.name
+  const mine = data.todos.filter(t => t.place === place.name)
+  const done = mine.filter(t => t.done).length
+  $('#selName').textContent = place.name
+  $('#selProgress').textContent = mine.length ? `${mine.length}개 중 ${done}개 완료` : '할 일 없음'
+  $('#selBar').style.width = (mine.length ? Math.round(done * 100 / mine.length) : 0) + '%'
+  const rows = $('#rows'); rows.replaceChildren()
+  if (!mine.length) rows.append(el('p', 'empty', `아직 이 장소의 할 일이 없어요. AI에게 "${place.name === '어디서나' ? '' : place.name + '에서 '}운동 1시간"처럼 말해 보세요.`))
+  for (const t of mine) {
+    const row = el('div', 'row' + (t.done ? ' done' : '')); row.setAttribute('role', 'listitem')
+    const line = el('div', 'line')
+    const check = el('button', 'check'); check.append(el('span', '', t.done ? '✓' : ''))
+    check.setAttribute('aria-label', (t.done ? '완료 취소: ' : '완료하기: ') + t.title)
+    check.onclick = () => emit({type:'done', id:t.id, done:!t.done})
+    const text = el('div', 'text'); text.append(el('strong', '', t.title), el('small', '', t.when))
+    const more = el('button', 'more', '⋯'); more.setAttribute('aria-label', t.title + ' 메뉴')
+    const open = e => { if (e) e.preventDefault(); menuFor = menuFor === t.id ? null : t.id; placeFor = null; drawRows(); resize() }
+    more.onclick = open; row.oncontextmenu = open
+    line.append(check, text, more); row.append(line)
+    if (menuFor === t.id) {
+      const menu = el('div', 'menu'); menu.setAttribute('role', 'menu')
+      const edit = el('button', '', '수정'), pl = el('button', 'pl', '장소 수정'), rm = el('button', 'rm', '삭제')
+      edit.onclick = () => { menuFor = null; emit({type:'edit', id:t.id}) }
+      pl.onclick = () => { menuFor = null; placeFor = t.id; drawRows(); resize() }
+      rm.onclick = () => { menuFor = null; emit({type:'delete', id:t.id}) }
+      menu.append(edit, pl, rm); row.append(menu)
+    }
+    if (placeFor === t.id) {
+      const box = el('div', 'choose'); box.append(el('b', '', `‘${t.title}’ 장소 바꾸기`))
+      for (const p of data.places) {
+        const c = el('button', p.name === t.place ? 'cur' : '', p.name)
+        c.onclick = () => { placeFor = null; if (p.name !== t.place) emit({type:'place', id:t.id, place:p.name}); else drawRows() }
+        box.append(c)
+      }
+      row.append(box)
+    }
+    rows.append(row)
+  }
+}
+function draw() { drawMap(); drawRows(); hint(); resize() }
+$('#edit').onclick = () => { edit = !edit; first = null; ask = null; $('#askBox').hidden = true; $('#rmBox').hidden = true; draw() }
+$('#add').onclick = () => { $('#addBox').hidden = false; resize(); $('#newName').focus() }
+$('#addNo').onclick = () => { $('#addBox').hidden = true; $('#newName').value = ''; resize() }
+$('#addGo').onclick = () => {
+  const name = $('#newName').value.trim(); if (!name) return
+  $('#addBox').hidden = true; $('#newName').value = ''; sel = name; edit = true
+  emit({type:'add', name}); draw()
+}
+$('#newName').onkeydown = e => { if (e.key === 'Enter') $('#addGo').click() }
+$('#askGo').onclick = () => {
+  const m = parseInt($('#minutes').value, 10); if (!ask || !(m > 0)) return
+  emit({type:'travel', a:ask.a, b:ask.b, minutes:m}); ask = null; $('#askBox').hidden = true; resize()
+}
+$('#minutes').onkeydown = e => { if (e.key === 'Enter') $('#askGo').click() }
+$('#askDel').onclick = () => { if (ask) emit({type:'travel', a:ask.a, b:ask.b, minutes:0}); ask = null; $('#askBox').hidden = true; resize() }
+$('#askNo').onclick = () => { ask = null; $('#askBox').hidden = true; resize() }
+$('#rmGo').onclick = () => { emit({type:'remove', name:$('#rmBox').dataset.name}); $('#rmBox').hidden = true; resize() }
+$('#rmNo').onclick = () => { $('#rmBox').hidden = true; resize() }
+window.addEventListener('message', e => {
+  if (e.source === parent && e.origin === location.origin && e.data?.type === 'streamlit:render') {
+    data = e.data.args.data
+    if (e.data.args.select) sel = e.data.args.select  // after an action the parent shows that place
+    draw()
+  }
+})
+new ResizeObserver(() => { drawMap(); resize() }).observe(map)
+send('componentReady', {apiVersion:1})
+</script>
+</html>

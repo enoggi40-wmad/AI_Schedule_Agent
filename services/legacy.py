@@ -145,13 +145,56 @@ def session_valid(work_date, start_time, minutes, deadline, deadline_time):
     return True, ''
 
 
+TRAVEL_SHORT = '이동 시간 부족'
+
+
+def travel_minutes(origin, destination):
+    """Saved travel minutes from one place to another, or None (no place, same place or no saved time:
+    nothing is guessed)."""
+    if not origin or not destination or origin == destination:
+        return None
+    row = db.execute('SELECT minutes FROM travel_times WHERE origin=? AND destination=?',
+                     (origin, destination)).fetchone()
+    return int(row['minutes']) if row and int(row['minutes']) > 0 else None
+
+
+def own_place(location, todo_id=None, session_id=None):
+    """UI 8단계: where a schedule happens: its own place, else its TODO's 기본 장소 (empty = 어디서나)."""
+    if location:
+        return location
+    if session_id is not None:
+        row = db.execute('SELECT s.location, t.location AS todo_location FROM work_sessions s '
+                         'JOIN todo t ON t.id=s.todo_id WHERE s.id=?', (session_id,)).fetchone()
+        if row:
+            return row['location'] or row['todo_location'] or ''
+    if todo_id is not None:
+        row = db.execute('SELECT location FROM todo WHERE id=?', (todo_id,)).fetchone()
+        return (row and row['location']) or ''
+    return ''
+
+
+def travel_sentence(conflict):
+    """'헬스장에서 학교까지 30분 걸리는데 사이가 10분뿐이에요.' for a travel-time conflict."""
+    gap = conflict['travel_gap']
+    room = f'사이가 {gap}분뿐이에요' if gap > 0 else '사이 시간이 없어요'
+    return (f"{conflict['travel_from']}에서 {conflict['travel_to']}까지 {conflict['travel_need']}분 "
+            f"걸리는데 {room}.")
+
+
 def session_collision(work_date, work_time, minutes, location, todo_id, exclude_session_id=None,
-                      *, planned_times=None, exclude_session_ids=()):
-    """확정된 수행 회차와의 겹침/등록된 이동 시간 충돌 검사."""
+                      *, planned_times=None, exclude_session_ids=(), travel=True):
+    """확정된 수행 회차와의 겹침/등록된 이동 시간 충돌 검사.
+
+    UI 8단계: a schedule's place is its own place or its TODO's 기본 장소. A travel conflict is returned
+    as a dict with travel_from, travel_to, travel_need and travel_gap (minutes); travel=False checks
+    overlaps only (the user chose to keep a short gap).
+    """
     start = datetime.fromisoformat(f'{work_date}T{work_time}')
     end = start + timedelta(minutes=int(minutes))
     previous = (start.date() - timedelta(days=1)).isoformat()
-    for row in db.execute("""SELECT s.*, t.title FROM work_sessions s
+    location = own_place(location, todo_id, exclude_session_id) if travel else location
+    short = None
+    for row in db.execute("""SELECT s.*, t.title, t.location AS todo_location FROM work_sessions s
         JOIN todo t ON s.todo_id=t.id
         WHERE (s.work_date BETWEEN ? AND ? OR (s.work_date<? AND s.minutes>1440))
         AND t.canceled=0 AND COALESCE(t.progress,'')!='완료' """, (previous, end.date().isoformat(), previous)).fetchall():
@@ -165,19 +208,18 @@ def session_collision(work_date, work_time, minutes, location, todo_id, exclude_
             return row, '기존 일정의 시각이나 소요 시간을 확인해야 해'
         if start < other_end and other_start < end:
             return row, '수행 시간 겹침'
-        other_loc = row['location'] or ''
-        if row['work_date'] == work_date and location and other_loc and location != other_loc:
-            if end <= other_start:
-                travel = db.execute('SELECT minutes FROM travel_times WHERE origin=? AND destination=?',
-                                    (location, other_loc)).fetchone()
-                if travel and end + timedelta(minutes=int(travel['minutes'])) > other_start:
-                    return row, '이동 시간 부족'
-            elif other_end <= start:
-                travel = db.execute('SELECT minutes FROM travel_times WHERE origin=? AND destination=?',
-                                    (other_loc, location)).fetchone()
-                if travel and other_end + timedelta(minutes=int(travel['minutes'])) > start:
-                    return row, '이동 시간 부족'
-    return None, ''
+        if not travel or short or row['work_date'] != work_date:
+            continue
+        other_loc = row['location'] or row['todo_location'] or ''
+        if end <= other_start:
+            need, gap, path = travel_minutes(location, other_loc), other_start - end, (location, other_loc)
+        else:
+            need, gap, path = travel_minutes(other_loc, location), start - other_end, (other_loc, location)
+        if need and gap < timedelta(minutes=need):
+            short = dict(row) | {'travel_from': path[0], 'travel_to': path[1], 'travel_need': need,
+                                 'travel_gap': int(gap.total_seconds() // 60)}
+    # An overlap anywhere that day comes first; a short gap only when nothing overlaps.
+    return (short, TRAVEL_SHORT) if short else (None, '')
 
 
 def add_session(todo_id, deadline='', deadline_time='', default_date='', default_time='20:00',

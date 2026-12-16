@@ -74,7 +74,7 @@ def main():
         assert not app.exception, app.exception
         app.sidebar.radio[0].set_value(TODAY).run()
         assert not app.exception, app.exception
-        assert any("'음성인식 입력'을 누르고" in caption.value for caption in app.caption), [c.value for c in app.caption]
+        # UI 4단계: the 🎤 button sits right of the chat input in the AI sheet (a component, not visible to AppTest).
         assert not [area for area in app.text_area if area.key == 'voice_edit'], 'no text box before speaking'
 
         # What the microphone heard is shown to check and fix; nothing is sent or saved yet.

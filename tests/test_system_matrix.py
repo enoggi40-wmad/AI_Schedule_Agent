@@ -464,7 +464,9 @@ def feature_cases(layouts, day, next_day):
     yield run("todo_id_read_object_particle", ["TODO ID:2 제목을 알려줘"], visible(["데이터베이스 과제"]))
     yield run("empty_schedule", [f"{next_day} 일정 보여줘"], visible(["일정이 없어"]))
     yield run("schedule_range", [f"{day}부터 {next_day}까지 일정 보여줘"],
-              visible([day, next_day, "운동", "데이터베이스 과제"]), layouts["repeat"])
+              # UI 5단계: '12월 30일~31일 일정은 4개예요. …' (a sentence; the calendar button shows them all)
+              visible([f"{int(day[5:7])}월 {int(day[8:])}일", f"{int(next_day[8:])}일", "운동", "데이터베이스 과제"]),
+              layouts["repeat"])
     yield run("ambiguous_same_title_todo", ["운동 TODO 자체를 삭제해줘"],
               visible(["1", "4", "TODO"]), layouts["duplicate"])
     yield run("same_title_explicit_todo", ["TODO ID:4 삭제해줘"], pending("delete_todo", todo_id=4),

@@ -32,3 +32,32 @@ def overlap_text(pairs, titles):
         return f"‘{titles.get(session['todo_id'], '')}’ {format_session_interval(session).replace('~', '–')}"
     parts = [f'{name(a)} · {name(b)}' for a, b in pairs]
     return '일정이 겹쳐요! ' + ' / '.join(parts) + '. 아래 [일정 수정]으로 시간을 바꿀 수 있어요.'
+
+
+def travel_gaps(sessions, place_of):
+    """UI 8단계: [(a, b, from, to, need, gap)] for two schedules in a row at different places whose gap is
+    shorter than the saved travel time from a's place to b's (minutes). place_of(session) gives a place."""
+    from services.legacy import travel_minutes
+    spans = []
+    for session in sessions:
+        try:
+            spans.append((*_span(session), session))
+        except (TypeError, ValueError):
+            continue
+    spans.sort(key=lambda span: span[0])
+    found = []
+    for (_s, end, first), (start, _e, second) in zip(spans, spans[1:]):
+        if start < end:
+            continue  # an overlap is said by '일정이 겹쳐요!'
+        origin, destination = place_of(first), place_of(second)
+        need = travel_minutes(origin, destination)
+        gap = int((start - end).total_seconds() // 60)
+        if need and gap < need:
+            found.append((first, second, origin, destination, need, gap))
+    return found
+
+
+def travel_note(origin, destination, need, gap, title):
+    """'헬스장에서 학교까지 30분 걸리는데 ‘스터디’까지 사이가 10분뿐이에요.'"""
+    room = f'사이가 {gap}분뿐이에요' if gap > 0 else '사이 시간이 없어요'
+    return f'{origin}에서 {destination}까지 {need}분 걸리는데 ‘{title}’까지 {room}.'

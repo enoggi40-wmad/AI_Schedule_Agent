@@ -71,7 +71,8 @@ def main():
         text = p.recommend_text(now)
         assert text.startswith('지금은 비어 있어요. 다음 일정은 11:00 ‘교수님 면담’이에요 (1시간 뒤). '
                                '그 전까지 ‘세금 신고’를 하면 좋아요.'), text
-        assert '먼저 할 일이에요.' in text and '1. 세금 신고 — 마감이 지났는데' in text, text
+        # UI 5단계: one sentence in order; the reasons are on the 일정 screen's card.
+        assert text.endswith('먼저 할 일은 ‘세금 신고’, ‘교수님 면담’, ‘보고서 제출’ 순서예요.'), text
         assert not re.search(r'ID|[A-Za-z]', text), text
         # During the meeting the answer starts with it; the order follows the clock.
         text = p.recommend_text(now.replace(hour=11, minute=30))
