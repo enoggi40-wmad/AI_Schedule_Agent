@@ -118,6 +118,32 @@ def move(name, x, y):
         db.execute('UPDATE places SET x=?, y=? WHERE name=?', (x, y, key(name)))
 
 
+def rename(old, new):
+    """12-20: a place's new name, also on its to-dos, their sessions and its travel times. Returns the new name."""
+    old, new = key(old), ' '.join((new or '').split())[:MAX_NAME]
+    if not old:
+        raise ValueError('‘어디서나’는 이름을 바꿀 수 없어요.')
+    if not new or new == ANYWHERE:
+        raise ValueError('장소 이름을 적어 주세요.')
+    if new == old:
+        raise ValueError('지금과 같은 이름이에요.')
+    ensure_table()
+    with DB_LOCK:
+        if not db.execute('SELECT 1 FROM places WHERE name=?', (old,)).fetchone():
+            raise ValueError('화면을 연 뒤 장소가 바뀌었어요. 다시 골라 주세요.')
+        if db.execute('SELECT 1 FROM places WHERE name=?', (new,)).fetchone():
+            raise ValueError(f'‘{new}’은 이미 지도에 있어요.')
+        with db:
+            # Leftover travel times of a removed place that had the new name would clash.
+            db.execute('DELETE FROM travel_times WHERE origin=? OR destination=?', (new, new))
+            db.execute('UPDATE places SET name=? WHERE name=?', (new, old))
+            db.execute('UPDATE travel_times SET origin=? WHERE origin=?', (new, old))
+            db.execute('UPDATE travel_times SET destination=? WHERE destination=?', (new, old))
+            db.execute('UPDATE todo SET location=? WHERE TRIM(location)=?', (new, old))
+            db.execute('UPDATE work_sessions SET location=? WHERE TRIM(location)=?', (new, old))
+    return new
+
+
 def remove(name):
     """Take an empty place off the map (one that no to-do uses); its travel times go with it."""
     name = key(name)

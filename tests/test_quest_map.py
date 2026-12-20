@@ -94,13 +94,18 @@ class QuestMap(unittest.TestCase):
         app = self.run_app()
         self.assertEqual(app.title[0].value, '할 일')
         self.assertIn('남은 할 일 5개', [c.value for c in app.caption])
-        urgent = next(m.value for m in app.markdown if '급한 일</h2>' in m.value)
+        self.assertTrue(any('급한 일</h2>' in m.value for m in app.markdown))
+        urgent = ''.join(m.value for m in app.markdown if '<div class="urgent-card"' in m.value)
         self.assertEqual(urgent.count('<div class="urgent-card"'), 3)
         self.assertLess(urgent.index('교수님 면담'), urgent.index('DB 과제'))  # tomorrow 10:00 before D-3
         self.assertIn('D-3', urgent)
         self.assertNotIn('실험 보고서', urgent)  # done
         self.assertNotIn('세금 신고', urgent)  # no date
-        self.assertEqual(app.expander[0].label, '전체 목록 · 검색 · 표')
+        self.assertNotIn('전체 목록 · 검색 · 표', [e.label for e in app.expander])  # kept, not shown (12-20)
+        with patch.dict(os.environ, TODO_AGENT_FULL_LIST='1'):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertIn('전체 목록 · 검색 · 표', [e.label for e in app.expander])
 
     def test_done_and_place_save_at_once_then_undo(self):
         app = self.run_app()

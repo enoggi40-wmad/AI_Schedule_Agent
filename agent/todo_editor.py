@@ -106,6 +106,39 @@ def prepare_edit(snapshot, fields, *, items=None, notes=None):
         return ctx
 
 
+CHANGED = '그 사이 내용이 바뀌었어요. 지금 내용을 보고 다시 고쳐 주세요.'
+
+
+def _fresh(tid):
+    snapshot = todo_snapshot(tid)
+    if snapshot is None:
+        raise AgentError('할 일을 찾지 못했어요.')
+    return snapshot, checklist(snapshot)
+
+
+def prepare_tick(tid, index, title, done):
+    """12-20: one checkbox on a 일정 card. Only that item changes, so it starts from the row as it is now
+    (two quick ticks in a row both count)."""
+    with DB_LOCK:
+        snapshot, items = _fresh(tid)
+        if index >= len(items) or items[index]['title'] != title:
+            raise AgentError(CHANGED)
+        items[index] = items[index] | {'progress': '완료' if done else '미진행'}
+        return prepare_edit(snapshot, {}, items=items)
+
+
+def prepare_details(tid, base_titles, base_notes, names, notes):
+    """12-20: the 세부 할 일·노트 form on a 일정 card. names: (index in base_titles or None for a new one, name).
+    Refused when the names or the note changed after the form was opened; a tick made meanwhile is kept."""
+    with DB_LOCK:
+        snapshot, old = _fresh(tid)
+        if [item['title'] for item in old] != list(base_titles) or (snapshot['notes'] or '') != base_notes:
+            raise AgentError(CHANGED)
+        items = [{'title': name, 'progress': '미진행' if index is None else old[index]['progress']}
+                 for index, name in names]
+        return prepare_edit(snapshot, {}, items=items, notes=notes)
+
+
 def edit_todo(snapshot, fields, *, items=None, notes=None):
     """Direct saves cannot implicitly approve collateral session moves."""
     ctx = prepare_edit(snapshot, fields, items=items, notes=notes)

@@ -16,7 +16,9 @@ import streamlit as st
 from agent import todo_editor
 from agent.readers import AgentError, _session_query, editable_todos_on
 from database.connection import DB_LOCK, db, korea_now
+import card_menu
 from services.calendar import format_session_interval
+from services.plain_text import plain
 from services.todo_details import display_titles
 from services.legacy import session_rows
 from first_screen import has_todos, start_block
@@ -156,6 +158,29 @@ def _review(ctx):
     st.rerun()
 
 
+def _menu_propose(tid, build):
+    """A change picked in a card's menu: saved at once with [되돌리기], or opened on that card for 승인."""
+    try:
+        ctx = build()
+        if _owner().undo_mode and todo_editor.is_small(ctx):
+            message, rec = todo_editor.save_now(ctx)
+            _owner().last_change = rec
+            st.session_state['_cal_notice'] = ('success', plain(message))  # no internal IDs on screen
+            st.session_state['_cal_undo'] = rec
+        else:
+            _pick_todo(tid)
+            st.session_state['_cal_review'] = (uuid4().hex, ctx)
+    except (AgentError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+def _menu_drop(tid, build):
+    error = _menu_propose(tid, build)
+    if error:
+        st.session_state['_cal_notice'] = ('error', error)
+
+
 def _undo_click(rec):
     if _owner().last_change is not rec:
         st.session_state['_cal_notice'] = ('error', '되돌릴 변경이 없어요. 그 뒤에 다른 변경이 있었어요.')
@@ -263,6 +288,8 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
                     else:
                         st.button('수정', key=f'cal_todo_{tid}', on_click=_pick_todo, args=(tid,),
                                   help='이 할 일의 수정 메뉴 열기')
+                stored = card_menu.open_sessions(tid, shown)
+                card_menu.hidden_menu(tid, stored, card_menu.session_deletes(tid, stored, _menu_drop), 'cal')
 
     if active:
         show_cards(active)
@@ -271,6 +298,8 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
     if ongoing:
         with st.expander(f'진행 기간에 포함된 할 일 {len(ongoing)}개'):
             show_cards(ongoing)
+    st.caption('카드를 ' + card_menu.HINT)
+    card_menu.gestures()
 
 
 def _flash():
@@ -356,3 +385,4 @@ def render_calendar(render_card, render_fields):
         _month_grid(day)
     with st.container(key='cal_panel'):
         _day_panel(day, render_card, render_fields)
+    card_menu.show_dialog(_menu_propose)

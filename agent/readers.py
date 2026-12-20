@@ -25,6 +25,32 @@ def _now_date():
     return korea_now().date()
 
 
+def year_for(month, day):
+    """12-20: the year of a month and day said without one. Said in December, '1월 3일' is the coming January:
+    a day about nine months or more in the past means next year; anything nearer stays this year."""
+    today = _now_date()
+    try:
+        past = (today - date(today.year, month, day)).days
+    except ValueError:
+        return today.year
+    return today.year + (past > 270)
+
+
+def end_after(start, month, day):
+    """The end of '12월 30일부터 1월 2일까지' or '12월 30일부터 2일까지' (month None), as 'YYYY-MM-DD'.
+    It rolls over the month or year only for a range of up to three months; else it is returned as said."""
+    first = date.fromisoformat(_date(start))
+    said = f'{first.year:04d}-{month or first.month:02d}-{day:02d}'
+    if (month or first.month, day) >= (first.month, first.day):
+        return said
+    nxt = (first.replace(day=1) + timedelta(days=32)).replace(day=1)
+    try:
+        rolled = date(first.year + 1, month, day) if month else nxt.replace(day=day)
+    except ValueError:
+        return said
+    return rolled.isoformat() if 0 <= (rolled - first).days <= 92 else said
+
+
 def _date(value, *, required=True):
     """모델이 보낸 ISO 날짜 또는 대표적인 한국어 날짜를 검증/변환한다."""
     if value is None or str(value).strip() == '':
@@ -47,7 +73,7 @@ def _date(value, *, required=True):
             raise AgentError('존재하지 않는 날짜야.')
     m = re.fullmatch(r'(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일?', raw)
     if m:
-        year = int(m.group(1) or today.year)
+        year = int(m.group(1) or year_for(int(m.group(2)), int(m.group(3))))
         try:
             return date(year, int(m.group(2)), int(m.group(3))).isoformat()
         except ValueError:
@@ -55,7 +81,8 @@ def _date(value, *, required=True):
     m = re.fullmatch(r'(\d{1,2})[/.](\d{1,2})', raw)
     if m:
         try:
-            return date(today.year, int(m.group(1)), int(m.group(2))).isoformat()
+            month, day = int(m.group(1)), int(m.group(2))
+            return date(year_for(month, day), month, day).isoformat()
         except ValueError:
             raise AgentError('존재하지 않는 날짜야.')
     fallback = dateparse(raw)

@@ -4,11 +4,13 @@ Run: streamlit run app.py
 from datetime import date, time, timedelta
 import html
 import os
+import re
 from uuid import uuid4
 
 import pandas as pd
 import streamlit as st
 from auth import require_login
+import card_menu
 from agent import api as agent
 from agent import todo_editor
 from agent.controller import agent_turn_v26, detail_form_turn
@@ -92,6 +94,14 @@ h1 {letter-spacing:-.02em;font-size:clamp(1.7rem,6vw,2.3rem) !important}
 :is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) .quest-card {border:0;padding:0;margin:0;background:transparent}
 :is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) .quest-card h3 {display:none}
 .st-key-first_three [data-testid="stVerticalBlock"] {gap:.2rem}
+/* 12-20: 세부 할 일 checkboxes and their edit form on a 일정 card. */
+[class*="st-key-card_items_"] {gap:.1rem!important}
+[class*="st-key-card_edit_"] {margin-top:.9rem}
+[class*="st-key-card_items_"] label {min-height:40px;align-items:center}
+[data-testid="stExpander"] [class*="st-key-card_form_"] [data-testid="stForm"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.4rem}
+[data-testid="stExpander"] [class*="st-key-card_form_"] [data-testid="stForm"] [data-testid="stColumn"]:first-child {min-width:0!important;flex:1 1 0!important}
+[data-testid="stExpander"] [class*="st-key-card_form_"] [data-testid="stForm"] [data-testid="stColumn"]:last-child {min-width:0!important;flex:0 0 64px!important}
+[class*="st-key-card_form_"] [data-testid="stColumn"]:last-child button {width:100%;min-height:40px;padding:0}
 :is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.4rem}
 :is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
 :is([class*="st-key-day_card_"],[class*="st-key-cal_card_"]) [data-testid="stForm"] [data-testid="stColumn"]:first-child {flex:1.7 1 0!important}
@@ -124,16 +134,17 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > *,
 .now-head {display:flex;justify-content:space-between;align-items:baseline;font-size:.85rem;color:var(--ui-muted)}
 .now-head b {color:var(--ui-accent);font-size:.95rem}
 .now-title {font-size:1.35rem;font-weight:700;line-height:1.3;margin:.15rem 0;overflow-wrap:anywhere}
-.now-meta {font-size:.85rem;color:var(--ui-muted);font-variant-numeric:tabular-nums}
+.now-meta {margin-bottom:1rem;font-size:.85rem;color:var(--ui-muted);font-variant-numeric:tabular-nums}
 .st-key-now_buttons [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem}
 .st-key-now_buttons [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
 .first-why {margin:.35rem 0 0;padding-left:1.2rem}
 .first-why li {margin:.15rem 0;line-height:1.35}
 .first-why li span {display:block;font-size:.82rem;color:var(--ui-muted)}
-.now-line {display:flex;align-items:center;gap:.5rem;color:var(--ui-accent);font-size:.75rem;margin:-.1rem 0}
+.now-line {display:flex;align-items:center;gap:.5rem;color:var(--ui-accent);font-size:.75rem;line-height:1.4;margin:0 0 1rem}
 .now-line::before, .now-line::after {content:'';flex:1;border-top:1px solid var(--ui-accent);opacity:.6}
 /* A travel-time warning sits between the two cards it is about, like a link between them. */
-.travel-gap {margin:-.2rem 0 -.2rem 1.1rem;padding:.15rem 0 .15rem .8rem;border-left:2px dashed #9a5a00;
+/* Streamlit pulls what follows a text block up by 1rem; the bottom margin gives that back, or the next card covers it. */
+.travel-gap {margin:0 0 1rem 1.1rem;padding:.15rem 0 .15rem .8rem;border-left:2px dashed #9a5a00;
  color:#e0a64a;font-size:.82rem;line-height:1.35}
 .cal-month {display:block;text-align:center;white-space:nowrap;padding:.45rem 0}
 .weekday {text-align:center;color:var(--ui-muted);font-size:.8rem}
@@ -192,6 +203,8 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > [d
 
 # 6단계: small changes save at once with [되돌리기]. Older screen tests set TODO_AGENT_UNDO=0 to check the 승인 path.
 UNDO_MODE = os.environ.get('TODO_AGENT_UNDO', '1') != '0'
+# 12-20 우진님: '다른 할 일 보기' under the day's cards is kept but not shown (1 shows it again).
+SHOW_OTHER_TODOS = os.environ.get('TODO_AGENT_OTHER_TODOS', '0') == '1'
 TODAY, CALENDAR, TODOS = '🎯 일정', '🗓️ 캘린더', '📋 할 일 목록'
 CHAT_RECENT = 6  # messages shown under the day's cards; older ones fold into an expander
 EXAMPLES = ('오늘 일정 보여줘', '내일 오후 7시에 친구랑 저녁 약속 2시간', '지금 뭐부터 하면 좋을까?')
@@ -496,6 +509,10 @@ def day_header():
     return current
 
 
+def note_html(todo):
+    return f'<div class="quest-note"><strong>노트</strong><br>{html.escape(todo["notes"])}</div>' if todo['notes'] else ''
+
+
 def todo_details_html(todo):
     """Checklist progress and notes shared by Quest Log cards and the TODO list."""
     parts = []
@@ -512,12 +529,11 @@ def todo_details_html(todo):
             parts.append('</ul>')
     except ValueError as exc:
         parts.append(f'<p>{html.escape(str(exc))}</p>')
-    if todo['notes']:  # UI 3단계: no '작성된 노트 없음' block
-        parts.append(f'<div class="quest-note"><strong>노트</strong><br>{html.escape(todo["notes"])}</div>')
+    parts.append(note_html(todo))  # UI 3단계: no '작성된 노트 없음' block
     return ''.join(parts)
 
 
-def quest_card(todo, sessions, *, date_label=None):
+def quest_card(todo, sessions, *, date_label=None, details=True):
     domain = todo['domain'] or ''
     parts = [f'<article class="quest-card {domain_class(domain)}">']
     if domain:
@@ -532,7 +548,7 @@ def quest_card(todo, sessions, *, date_label=None):
         interval = html.escape(format_session_interval(session)).replace('(T)', '<abbr title="다음 날">(T)</abbr>')
         parts.append(f'<div class="sched-row"><span class="sched-time">{interval}</span>'
                      f'<span class="sched-meta">{html.escape(meta)}</span></div>')
-    parts.append(todo_details_html(todo) + '</article>')
+    parts.append((todo_details_html(todo) if details else '') + '</article>')
     st.markdown(''.join(parts), unsafe_allow_html=True)
 
 
@@ -624,7 +640,7 @@ def _home_propose(tid, build):
             # 6단계: a small change is saved at once; [되돌리기] sits under the chat.
             message, rec = todo_editor.save_now(proposal)
             st.session_state.agent_ctx.last_change = rec
-            st.session_state['_home_notice'] = ('success', message)
+            st.session_state['_home_notice'] = ('success', plain(message))  # no internal IDs on screen
             return
         st.session_state['_home_review'] = (uuid4().hex, tid, proposal)
     except (agent.AgentError, ValueError) as exc:
@@ -662,7 +678,7 @@ def home_review(tid):
 
 
 def day_card(todo, sessions):
-    """UI 6단계: one line 'time · title' with the category colour; tapping it opens the details and the edit form."""
+    """UI 6단계: one line 'time · title' with the category colour; tapping it opens the details."""
     tid = todo['id']
     if home_review(tid):
         return
@@ -670,33 +686,171 @@ def day_card(todo, sessions):
     times = ', '.join(format_session_interval(s) for s in sessions)
     with st.container(key=f'day_card_{colour}_{tid}'):
         with st.expander(f"{times}\u2003**{todo['title'] or ''}**".replace('~', '\\~'),
-                         expanded=st.session_state.get('_home_open') == tid):
-            quest_card(todo, sessions)  # 분류, 중요/보통 · 길이 · 장소, 세부 할 일, 노트
-            home_edit(tid, sessions)
+                         expanded=st.session_state.get('_home_open') == tid,
+                         key=f"card_fold_{tid}_{st.session_state.get('_card_n', 0)}"):
+            quest_card(todo, sessions, details=False)  # 분류, 중요/보통 · 길이 · 장소
+            card_details(todo)  # 세부 할 일, 노트
+        rows = card_menu.open_sessions(tid, sessions)
+        card_menu.hidden_menu(tid, rows, card_menu.session_deletes(tid, rows, _menu_drop), 'card',
+                              on_details=_details_from_menu)
 
 
-def home_edit(tid, sessions):
-    """The form inside a 오늘 card: date, start and length of each session, or removing that one session."""
-    snapshot = todo_editor.todo_snapshot(tid)
-    if snapshot is None or snapshot['progress'] == '완료':
+def _card_saved(tid, rec_before):
+    """After a save from a card: the card stays open and [되돌리기] is offered for this change."""
+    st.session_state['_home_open'] = tid
+    rec = st.session_state.agent_ctx.last_change
+    if rec is not rec_before:
+        st.session_state['_home_undo'] = rec
+        return True
+    return False
+
+
+def _tick(tid, index, title, key):
+    before = st.session_state.agent_ctx.last_change
+    _home_propose(tid, lambda: todo_editor.prepare_tick(tid, index, title, st.session_state[key]))
+    if not _card_saved(tid, before):
         return
-    rows = {row['id']: row for row in todo_editor.schedule_rows(tid)}
-    for session in sessions:
-        original = rows.get(session['id'])
-        if original is None or session.get('quest_type') == '완료':
-            continue
-        with st.form(f"home_session_{original['id']}"):
-            when, start, length = st.columns(3)
-            day = when.date_input('날짜', date.fromisoformat(original['work_date']), format='YYYY-MM-DD')
-            clock = start.time_input('시작', time.fromisoformat(original['start_time']), step=300)
-            minutes = length.number_input('분', min_value=5, max_value=1440, value=int(original['minutes']), step=10)
-            if st.form_submit_button('저장'):
-                _home_propose(tid, lambda: todo_editor.prepare_schedule(
-                    snapshot, original, day.isoformat(), clock.strftime('%H:%M'), int(minutes),
-                    original['location'] or '', todo_editor.is_fixed(original['fixed'])))
-                st.rerun()
-        st.button('이 일정 삭제', key=f"home_delete_{original['id']}",
-                  on_click=_home_propose, args=(tid, lambda o=original: todo_editor.propose_session_delete(snapshot, o)))
+    snapshot = todo_editor.todo_snapshot(tid)
+    if snapshot and snapshot['progress'] == '완료':
+        st.session_state['_home_notice'] = ('success', '세부 할 일을 모두 끝내서 할 일도 완료로 바꿨어요. '
+                                            '아래 ‘완료’에서 체크를 풀면 다시 돌아와요.')
+    else:
+        st.session_state.pop('_home_notice', None)  # the tick and the progress line already show it
+
+
+def _open_details(tid):
+    snapshot = todo_editor.todo_snapshot(tid)
+    if snapshot is not None:
+        st.session_state['_home_open'] = tid
+        st.session_state['_card_edit'] = (uuid4().hex, tid, [item['title'] for item in checklist(snapshot)],
+                                          snapshot['notes'] or '')
+
+
+def _close_details():
+    st.session_state.pop('_card_edit', None)
+
+
+def _save_details(tid, drop=None, more=False):
+    """[저장], [추가] and ✕ all save what is in the form; only [저장] closes it."""
+    edit = st.session_state.get('_card_edit')
+    if not edit or edit[1] != tid:
+        return
+    token, _, titles, notes = edit
+    value = lambda name: st.session_state.get(f'card_{token}_{name}') or ''  # noqa: E731
+    names = [(i, value(i).strip()) for i in range(len(titles)) if i != drop]
+    if any(not name for _, name in names):
+        st.session_state['_card_error'] = '이름이 빈 세부 할 일이 있어요. 지우려면 ✕를 눌러 주세요.'
+        return
+    if value('new').strip():
+        names.append((None, value('new').strip()))
+    elif more:
+        st.session_state['_card_error'] = '새 세부 할 일을 적고 [추가]를 눌러 주세요.'
+        return
+    new_notes = value('notes')
+    if [name for _, name in names] == titles and new_notes == notes:
+        _close_details()
+        return
+    before = st.session_state.agent_ctx.last_change
+    _home_propose(tid, lambda: todo_editor.prepare_details(tid, titles, notes, names, new_notes))
+    saved = _card_saved(tid, before)
+    notice = st.session_state.get('_home_notice')
+    if not saved and notice and notice[0] == 'error':
+        st.session_state['_card_error'] = st.session_state.pop('_home_notice')[1]
+        return  # what was typed stays in the form
+    if saved:
+        st.session_state['_card_notice'] = (tid, '저장했어요.', st.session_state.agent_ctx.last_change)
+        snapshot = todo_editor.todo_snapshot(tid)
+        if snapshot['progress'] != '완료':
+            st.session_state.pop('_home_notice', None)
+    _close_details()
+    if saved and (drop is not None or more):
+        _open_details(tid)
+
+
+def card_details(todo):
+    """12-20: 세부 할 일 as checkboxes that save at once, and a form for their names and the 노트."""
+    tid = todo['id']
+    try:
+        items = checklist(todo)
+    except ValueError as exc:
+        st.caption(str(exc))
+        st.markdown(f'<div class="quest-card">{note_html(todo)}</div>', unsafe_allow_html=True)
+        return
+    saved = st.session_state.get('_card_notice')
+    if saved and saved[0] == tid:
+        st.session_state.pop('_card_notice')
+        rec = saved[2]
+        with st.container(key=f'card_saved_{tid}'):
+            st.caption(saved[1])
+            if rec is not None and rec is st.session_state.agent_ctx.last_change:
+                st.button('되돌리기', key=f'card_undo_{id(rec)}', icon=':material/undo:', on_click=_home_undo, args=(rec,))
+    edit = st.session_state.get('_card_edit')
+    if edit and edit[1] == tid:
+        _details_form(*edit)
+        return
+    if items:
+        complete = sum(item['progress'] == '완료' for item in items)
+        st.markdown(f'<div class="quest-card"><p class="quest-progress">{progress_label(items)}</p>'
+                    f'<progress aria-label="세부 할 일 진행률" value="{complete}" max="{len(items)}"></progress></div>',
+                    unsafe_allow_html=True)
+        with st.container(key=f'card_items_{tid}'):
+            for index, item in enumerate(items):
+                key = f'card_item_{tid}_{index}'
+                st.session_state[key] = item['progress'] == '완료'  # the box always shows what is saved
+                label = re.sub(r'([\\`*_{}\[\]<>#~|$:+.-])', r'\\\1', item['title'])
+                if item['progress'] not in ('완료', '미진행'):
+                    label += f" · {item['progress']}"
+                st.checkbox(label, key=key, on_change=_tick, args=(tid, index, item['title'], key))
+    if todo['notes']:
+        st.markdown(f'<div class="quest-card">{note_html(todo)}</div>', unsafe_allow_html=True)
+    st.button('세부 할 일·노트 수정' if items or todo['notes'] else '세부 할 일·노트 추가',
+              key=f'card_edit_{tid}', icon=':material/edit:', on_click=_open_details, args=(tid,))
+
+
+def _details_form(token, tid, titles, notes):
+    error = st.session_state.pop('_card_error', None)
+    if error:
+        st.error(error)
+    with st.container(key=f'card_form_{tid}'):
+        # Enter must not press the first button (a ✕).
+        with st.form(f'card_{token}', enter_to_submit=False):
+            st.markdown('**세부 할 일**')
+            for index, title in enumerate(titles):
+                name, drop = st.columns([6, 1])
+                name.text_input(f'세부 할 일 {index + 1}번', title, key=f'card_{token}_{index}', label_visibility='collapsed')
+                drop.form_submit_button('✕', key=f'card_{token}_drop_{index}', help=f'{title} 지우기', use_container_width=True,
+                                        on_click=_save_details, args=(tid, index))
+            name, more = st.columns([6, 1])
+            name.text_input('새 세부 할 일', key=f'card_{token}_new', placeholder='새 세부 할 일', label_visibility='collapsed')
+            more.form_submit_button('추가', key=f'card_{token}_more', use_container_width=True, on_click=_save_details, args=(tid, None, True))
+            st.text_area('노트', notes, key=f'card_{token}_notes', height=160)
+            st.form_submit_button('저장', key=f'card_{token}_save', type='primary', on_click=_save_details, args=(tid,))
+        st.button('닫기', key=f'card_close_{tid}', on_click=_close_details)
+
+
+def _menu_propose(tid, build):
+    """A change from a card's menu: told right above that card, with [되돌리기]; returns an error text or None."""
+    before = st.session_state.agent_ctx.last_change
+    _home_propose(tid, build)
+    notice = st.session_state.get('_home_notice')
+    if notice and notice[0] == 'error':
+        return st.session_state.pop('_home_notice')[1]
+    rec = st.session_state.agent_ctx.last_change
+    if rec is not before:
+        st.session_state['_home_undo'] = rec
+    st.session_state['_notice_tid'] = tid
+    return None
+
+
+def _menu_drop(tid, build):
+    error = _menu_propose(tid, build)
+    if error:
+        st.session_state['_home_notice'] = ('error', error)
+
+
+def _details_from_menu(tid):
+    _open_details(tid)
+    st.session_state['_card_n'] = st.session_state.get('_card_n', 0) + 1  # opens the card even if it was closed by hand
 
 
 def open_answer_screen(screen):
@@ -760,6 +914,9 @@ def _home_undo(rec):
         return
     try:
         st.session_state['_home_notice'] = ('success', plain(todo_editor.undo(ctx)))
+        edit = st.session_state.get('_card_edit')
+        if edit:
+            _open_details(edit[1])  # an open 세부 할 일·노트 form shows the restored names, not the undone ones
     except agent.AgentError as exc:
         st.session_state['_home_notice'] = ('error', plain(str(exc)))
 
@@ -807,8 +964,10 @@ def now_card(todos, sessions_by_todo, remaining, now):
         if not later and not ahead:
             done.button('완료', key=f'now_done_{tid}', type='primary', use_container_width=True,
                         on_click=_now_done, args=(tid,))
-        edit.button('수정', key=f'now_edit_{tid}', use_container_width=True,
-                    on_click=st.session_state.__setitem__, args=('_home_open', tid))
+        with edit.popover('수정', key=f'now_edit_{tid}_{card_menu.menu_n()}', use_container_width=True):
+            rows = card_menu.open_sessions(tid, [session])
+            card_menu.menu_items(tid, rows, card_menu.session_deletes(tid, rows, _menu_drop), 'now',
+                                 on_details=_details_from_menu)
     return tid
 
 
@@ -837,13 +996,17 @@ def today_view():
     remaining = [tid for tid in sessions_by_todo if todos[tid]['progress'] != '완료']
     done = [tid for tid in sessions_by_todo if tid not in remaining]
     notice = st.session_state.pop('_home_notice', None)
-    if notice:
-        getattr(st, notice[0])(notice[1])
     rec = st.session_state.get('_home_undo')
-    if rec is not None and rec is st.session_state.agent_ctx.last_change and notice:
-        st.button('되돌리기', key=f'home_undo_{id(rec)}', icon=':material/undo:', on_click=_home_undo, args=(rec,))
-    elif rec is not None and not notice:
+    if rec is not None and not notice:
         st.session_state.pop('_home_undo', None)
+
+    def show_notice():
+        getattr(st, notice[0])(notice[1])
+        if rec is not None and rec is st.session_state.agent_ctx.last_change:
+            st.button('되돌리기', key=f'home_undo_{id(rec)}', icon=':material/undo:', on_click=_home_undo, args=(rec,))
+    near = st.session_state.pop('_notice_tid', None)  # a change from a card's menu is told right above that card
+    if notice and near not in remaining:
+        show_notice()
     now = agent.korea_now().replace(tzinfo=None)
     if today and sessions_by_todo:
         with top:
@@ -880,11 +1043,15 @@ def today_view():
                 line_drawn = True
             for note in short.get(tid, ()):
                 st.markdown(f'<div class="travel-gap">🚶 {html.escape(note)}</div>', unsafe_allow_html=True)
+            if notice and near == tid:
+                show_notice()
             day_card(todos[tid], sessions_by_todo[tid])
             if any(s['id'] in overlapping for s in sessions_by_todo[tid]):
-                # [일정 수정] under an overlapping card opens it.
+                # [일정 수정] under an overlapping card goes straight to its date and time.
                 st.button('일정 수정', key=f'overlap_edit_{tid}', type='primary', use_container_width=True,
-                          on_click=st.session_state.__setitem__, args=('_home_open', tid))
+                          on_click=card_menu.pick, args=(tid, 'time', card_menu.open_sessions(tid, [
+                              s for s in sessions_by_todo[tid] if s['id'] in overlapping])))
+        st.caption('카드를 ' + card_menu.HINT)
     elif done:
         st.success('이 날짜의 일정을 모두 끝냈어.')
     elif not first_time:
@@ -892,15 +1059,19 @@ def today_view():
     if done:
         with st.expander(f'완료 {len(done)}개'):
             for tid in done:
-                quest_card(todos[tid], sessions_by_todo[tid])
+                quest_card(todos[tid], sessions_by_todo[tid], details=False)
+                card_details(todos[tid])  # a box unticked here brings the to-do back
     other_ids = [tid for tid in todos if tid not in sessions_by_todo and todos[tid]['progress'] != '완료']
-    if other_ids:
+    if other_ids and SHOW_OTHER_TODOS:
         dates = {tid: quest_date_label(todos[tid]) for tid in other_ids}
         names = display_titles(todos[tid] for tid in other_ids)
         selected = st.selectbox('다른 할 일 보기', other_ids, index=None, placeholder='할 일 선택',
                                 format_func=lambda tid: f"{dates[tid]} · {names[tid]}")
         if selected is not None:
             quest_card(todos[selected], [], date_label=dates[selected])
+    if remaining:
+        card_menu.gestures()
+    card_menu.show_dialog(_menu_propose)
 
 
 VOICE_EMPTY = '잘 안 들렸어요. 마이크 가까이에서 다시 말해 주세요.'

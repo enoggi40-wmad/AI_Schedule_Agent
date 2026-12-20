@@ -1,6 +1,7 @@
 """Exercise the real Streamlit server and WebSocket clients with synthetic SQLite data."""
 import os
 os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
+os.environ['TODO_AGENT_FULL_LIST'] = '1'  # the app hides the list since 12-20; its table is checked here
 import argparse
 import asyncio
 from contextlib import closing

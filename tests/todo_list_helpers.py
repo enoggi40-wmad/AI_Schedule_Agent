@@ -3,7 +3,12 @@
 The list on the left is a custom component, so AppTest cannot click a row. open_todo sends the same
 request the row's ⋯ menu sends (a token the screen handed out plus 수정/삭제/보기); the screen then
 checks the token and the row exactly as it does for a real click.
+
+Since 12-20 the 할 일 screen does not show the list; tests that use these helpers turn it on.
 """
+import os
+
+os.environ['TODO_AGENT_FULL_LIST'] = '1'
 
 
 def open_todo(app, tid, mode='edit', section=None):

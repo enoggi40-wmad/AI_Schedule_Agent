@@ -15,7 +15,7 @@ from agent.time_values import HOUR_NUMBER, MINUTE_NUMBER, clock_value, extract_d
 from agent.deadlines import overdue_sessions, plan_deadline
 from agent.creation_conflict import conflict_state, creation_collision, validate_move
 from agent.daily_range import apply_range, day_text
-from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _explicit_ids, _LEADING_LIST_POSITION)
+from agent.readers import (AgentError, MAX_BULK_DELETE, NO_WORDS, YES_WORDS, _date, _int, _range, _session, _session_query, _snapshot, _time, _todo, _explicit_ids, end_after, _LEADING_LIST_POSITION)
 
 @dataclass
 class AgentContextV26:
@@ -357,7 +357,8 @@ def _stage_delete_range(a, ctx, *, revision=None):
         remaining = remaining.replace(todo[0], ' ', 1)
     if m:
         month1, day1, month2, day2 = m.groups()
-        expected = (_date(f'{month1}월 {day1}일'), _date(f'{month2 or month1}월 {day2}일'))
+        first = _date(f'{month1}월 {day1}일')
+        expected = (first, _date(end_after(first, int(month2) if month2 else None, int(day2))))
         if (start,end) != expected:
             raise AgentError(f'사용자가 지정한 날짜 범위 {expected[0]}~{expected[1]}와 요청된 삭제 범위가 달라. 다시 확인해 줘.')
         remaining = remaining.replace(m[0], ' ', 1)

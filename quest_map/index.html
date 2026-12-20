@@ -35,6 +35,7 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
  background:#fff;color:#1c2230;font-size:13px;font-weight:700;line-height:1.2;padding:4px;
  box-shadow:0 1px 3px rgba(0,0,0,.15);overflow-wrap:anywhere;word-break:keep-all}
 .place.sel {border:3px solid #2f6fd6;background:#eef3fc}
+.place {-webkit-touch-callout:none}
 .place.any {border-style:dashed}
 #map.edit .place {cursor:grab}
 .badge {position:absolute;min-width:22px;height:22px;border-radius:999px;color:#fff;font-size:12px;font-weight:700;
@@ -55,11 +56,16 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
 .text strong {font-weight:600;overflow-wrap:anywhere}
 .row.done strong {text-decoration:line-through;color:var(--muted)}
 .text small {font-size:12px;color:var(--muted)}
-.more {width:44px;height:44px;flex:none;border:0;background:transparent;color:var(--muted);font-size:20px}
-.menu, .choose {display:flex;flex-wrap:wrap;gap:6px;padding:2px 8px 10px 48px}
-.menu button, .choose button {height:36px;padding:0 12px;border:1px solid #414b5b;border-radius:10px;background:transparent}
-.menu .pl {border-color:var(--accent);color:var(--accent);font-weight:700}
-.menu .rm {border-color:#6b3b3b;color:#ff9d9d}
+.line {touch-action:manipulation;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.choose {display:flex;flex-wrap:wrap;gap:6px;padding:2px 8px 10px 48px}
+.choose button {height:36px;padding:0 12px;border:1px solid #414b5b;border-radius:10px;background:transparent}
+#pop {position:absolute;z-index:5;width:234px;padding:8px;background:#14161c;border:1px solid #3a4250;border-radius:12px;
+ box-shadow:0 8px 24px rgba(0,0,0,.5);-webkit-user-select:none;user-select:none}
+#pop button {display:flex;align-items:center;gap:8px;width:100%;min-height:42px;padding:0 12px;border:0;border-radius:8px;
+ background:transparent;text-align:left;font-size:14px;outline-offset:-2px}
+#pop button:hover, #pop .fold[aria-expanded=true] {background:#1d2129}
+#pop .fields {margin:6px 0;padding-left:14px}
+#pop svg {width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .choose b {width:100%;font-size:13px}
 .choose button {border-radius:999px}
 .choose button.cur {border:2px solid var(--accent);color:var(--accent)}
@@ -86,29 +92,37 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
   <div class="box" id="rmBox" hidden>
     <span id="rmText"></span><button class="del" id="rmGo">장소 지우기</button><button class="no" id="rmNo">취소</button>
   </div>
+  <div class="box" id="renameBox" hidden>
+    <label for="rename">새 이름</label><input id="rename" maxlength="20">
+    <button class="go" id="renameGo">저장</button><button class="no" id="renameNo">취소</button>
+  </div>
   <p class="hint" id="hint"></p>
   <div class="head"><h3 id="selName"></h3><span id="selProgress"></span></div>
   <div class="meter"><div id="selBar"></div></div>
   <div id="rows" role="list"></div>
 </div>
+<div id="pop" role="dialog" hidden></div>
 <script>
 // Reports what was tapped; the parent checks it, saves it and owns every confirmation.
 const $ = s => document.querySelector(s)
 const map = $('#map'), svg = map.querySelector('svg')
 let data = {places:[], links:[], todos:[]}, edit = false, first = null, ask = null, sel = null
-let menuFor = null, placeFor = null, drag = null, moved = false, height = 0, picked = null, addAsked = 0
+const FIELDS = [['time', '날짜·시간·길이'], ['title', '제목'], ['domain', '분류'], ['place', '장소'], ['deadline', '마감일'], ['details', '세부 할 일·노트']]
+let placeFor = null, drag = null, moved = false, height = 0, picked = null, addAsked = 0
 function send(type, extra) {
   window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:' + type, ...extra}, location.origin)
 }
 function emit(value) { send('setComponentValue', {dataType:'json', value:{...value, nonce:Date.now() + Math.random()}}) }
 function resize() {
-  const h = Math.ceil(document.querySelector('#app').getBoundingClientRect().height) + 4
+  const pop = $('#pop')  // an open menu may reach below the last row
+  const h = Math.ceil(Math.max(document.querySelector('#app').getBoundingClientRect().height,
+    pop.hidden ? 0 : pop.offsetTop + pop.offsetHeight + 4)) + 4
   if (h !== height) { height = h; send('setFrameHeight', {height:h}) }
 }
 function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
 function byName(name) { return data.places.find(p => p.name === name) }
 function hint() {
-  $('#hint').textContent = !edit ? '장소를 누르면 그곳의 할 일이 아래에 보여요.'
+  $('#hint').textContent = !edit ? '장소를 누르면 그곳의 할 일이 아래에 보여요. 장소나 할 일을 두 번 누르거나 꾹 누르면 수정·삭제할 수 있어요.'
     : first ? `‘${first}’에서 갈 다른 장소를 누르면 이동 시간을 적을 수 있어요.`
     : '끌어서 옮기고, 두 장소를 차례로 누르면 이동 시간을 적어요. 할 일이 없는 장소는 두 번 누르면 지울 수 있어요.'
 }
@@ -148,9 +162,10 @@ function drawMap() {
       if (drag && drag.p === p && moved) { emit({type:'move', name:p.name, x:p.x, y:p.y}); drawMap() }
       drag = null
     }
+    if (!edit && p.name !== '어디서나') gestures(b, 'place:' + p.name, (x, y) => placeMenu(p, x, y))
     b.onclick = () => {
       if (moved) { moved = false; return }
-      if (!edit) { sel = p.name; menuFor = placeFor = null; draw(); return }
+      if (!edit) { sel = p.name; placeFor = null; draw(); return }
       if (p.name === '어디서나') { first = null; drawMap(); hint(); return }
       if (first === p.name) {
         first = null
@@ -173,6 +188,69 @@ function drawMap() {
     map.append(badge)
   }
 }
+// 12-20: the menu of the 일정 cards (card_menu.py), drawn the same way here: [수정] unfolds what can be changed.
+const ICONS = {
+  edit:'<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/>', delete:'<path d="M5 7h14M9 7V4h6v3M7 7v13h10V7M10.500 11v5M13.500 11v5"/>',
+  time:'<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>', title:'<path d="M5 8V5h14v3M12 5v14M9 19h6"/>',
+  domain:'<path d="M4 6h11l5 6-5 6H4z"/>', place:'<path d="M12 21s-6.500-6-6.500-11a6.500 6.500 0 0 1 13 0c0 5-6.500 11-6.500 11z"/><circle cx="12" cy="10" r="2"/>',
+  deadline:'<path d="M5 6h14v14H5zM5 10h14M8 3v3M16 3v3"/><path d="M13 14h3v3h-3z"/>',
+  details:'<path d="m3 7 2 2 3-4M11 7h10M3 16l2 2 3-4M11 16h10"/>'}
+ICONS.rename = ICONS.edit
+function menuItem(icon, label, act) {
+  const b = el('button'); b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>`
+  b.append(el('span', '', label)); b.onclick = act; return b
+}
+function closeMenu() { if ($('#pop').hidden) return; $('#pop').hidden = true; resize() }
+function openMenu(x, y, name, fields, choose) {
+  const pop = $('#pop'); pop.replaceChildren(); pop.setAttribute('aria-label', name + ' 메뉴')
+  const pick = what => () => { closeMenu(); choose(what) }
+  const settle = () => {  // inside the part of the frame that is on screen, above the tab bar
+    let top = 0, bottom = innerHeight
+    try { const f = frameElement.getBoundingClientRect(); top = Math.max(0, -f.top); bottom = parent.innerHeight - 76 - f.top } catch {}
+    pop.style.left = Math.max(4, Math.min(x, innerWidth - pop.offsetWidth - 4)) + 'px'
+    pop.style.top = Math.max(top + 4, Math.min(y, bottom - pop.offsetHeight - 4)) + 'px'
+    resize()
+  }
+  if (fields) {
+    const list = el('div', 'fields'); list.hidden = true
+    for (const [field, label] of fields) list.append(menuItem(field, label, pick(field)))
+    const head = menuItem('edit', '수정', () => {
+      list.hidden = !list.hidden; head.setAttribute('aria-expanded', String(!list.hidden)); settle()
+    })
+    head.className = 'fold'; head.setAttribute('aria-expanded', 'false'); pop.append(head, list)
+  } else pop.append(menuItem('rename', '이름 바꾸기', pick('rename')))
+  pop.append(menuItem('delete', '삭제', pick('delete')))
+  pop.hidden = false; settle(); pop.querySelector('button').focus({preventScroll:true})
+}
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#pop')) closeMenu() }, true)
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu() })
+window.addEventListener('blur', () => setTimeout(() => { if (!document.hasFocus()) closeMenu() }, 0))  // pressed outside the map
+
+// 12-20: the same menu by right-click or double-click, long press or double-tap (as on the 일정 cards).
+// The last tap is kept outside the row, because the rows are drawn again between two taps.
+let lastTap = {id:null, at:0}, opened = 0
+function gestures(line, id, menu) {
+  const inner = e => { const b = e.target.closest('button'); return b && b !== line }
+  const show = (x, y) => {
+    if (Date.now() - opened < 700) return  // a long press is also a contextmenu event on some phones
+    opened = Date.now(); menu(x, y)
+  }
+  line.oncontextmenu = e => { e.preventDefault(); show(e.clientX, e.clientY) }
+  line.addEventListener('click', e => {
+    if (inner(e)) return
+    const now = Date.now()
+    if (lastTap.id === id && now - lastTap.at < 450) { lastTap = {id:null, at:0}; getSelection().removeAllRanges(); show(e.clientX, e.clientY) }
+    else lastTap = {id, at:now}
+  })
+  let timer = null, x = 0, y = 0
+  const stop = () => clearTimeout(timer)
+  line.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || inner(e)) return
+    x = e.clientX; y = e.clientY; stop(); timer = setTimeout(() => show(x, y), 500)
+  })
+  line.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) stop() })
+  for (const type of ['pointerup', 'pointercancel']) line.addEventListener(type, stop)
+}
 function drawRows() {
   const place = byName(sel) || data.places[0]
   if (!place) return
@@ -191,18 +269,18 @@ function drawRows() {
     check.setAttribute('aria-label', (t.done ? '완료 취소: ' : '완료하기: ') + t.title)
     check.onclick = () => emit({type:'done', id:t.id, done:!t.done})
     const text = el('div', 'text'); text.append(el('strong', '', t.title), el('small', '', t.when))
-    const more = el('button', 'more', '⋯'); more.setAttribute('aria-label', t.title + ' 메뉴')
-    const open = e => { if (e) e.preventDefault(); menuFor = menuFor === t.id ? null : t.id; placeFor = null; drawRows(); resize() }
-    more.onclick = open; row.oncontextmenu = open
-    line.append(check, text, more); row.append(line)
-    if (menuFor === t.id) {
-      const menu = el('div', 'menu'); menu.setAttribute('role', 'menu')
-      const edit = el('button', '', '수정'), pl = el('button', 'pl', '장소 수정'), rm = el('button', 'rm', '삭제')
-      edit.onclick = () => { menuFor = null; emit({type:'edit', id:t.id}) }
-      pl.onclick = () => { menuFor = null; placeFor = t.id; drawRows(); resize() }
-      rm.onclick = () => { menuFor = null; emit({type:'delete', id:t.id}) }
-      menu.append(edit, pl, rm); row.append(menu)
+    const menu = (x, y) => openMenu(x, y, t.title, FIELDS, field => {
+      if (field === 'delete') emit({type:'delete', id:t.id})
+      else if (field === 'place') { placeFor = t.id; drawRows(); resize() }
+      else emit({type:'edit', id:t.id, field})
+    })
+    line.tabIndex = 0; line.setAttribute('aria-label', t.title + ', 엔터로 메뉴')
+    line.onkeydown = e => {
+      if (e.key !== 'Enter' || e.target !== line) return
+      const r = line.getBoundingClientRect(); menu(r.left + 48, r.bottom)
     }
+    gestures(line, 'todo:' + t.id, menu)
+    line.append(check, text); row.append(line)
     if (placeFor === t.id) {
       const box = el('div', 'choose'); box.append(el('b', '', `‘${t.title}’ 장소 바꾸기`))
       for (const p of data.places) {
@@ -226,7 +304,7 @@ function drawRows() {
   }
 }
 function draw() { drawMap(); drawRows(); hint(); resize() }
-$('#edit').onclick = () => { edit = !edit; first = null; ask = null; $('#askBox').hidden = true; $('#rmBox').hidden = true; draw() }
+$('#edit').onclick = () => { edit = !edit; closePlace(); first = null; ask = null; $('#askBox').hidden = true; $('#rmBox').hidden = true; draw() }
 $('#add').onclick = () => { $('#addBox').hidden = false; resize(); $('#newName').focus() }
 $('#addNo').onclick = () => { $('#addBox').hidden = true; $('#newName').value = ''; resize() }
 $('#addGo').onclick = () => {
@@ -242,6 +320,24 @@ $('#askGo').onclick = () => {
 $('#minutes').onkeydown = e => { if (e.key === 'Enter') $('#askGo').click() }
 $('#askDel').onclick = () => { if (ask) emit({type:'travel', a:ask.a, b:ask.b, minutes:0}); ask = null; $('#askBox').hidden = true; resize() }
 $('#askNo').onclick = () => { ask = null; $('#askBox').hidden = true; resize() }
+// 12-20: a place's own menu, outside 편집.
+let placeOf = null
+function closePlace() { $('#renameBox').hidden = true }
+function placeMenu(p, x, y) {
+  placeOf = p; sel = p.name; $('#rmBox').hidden = true; closePlace(); draw()
+  openMenu(x, y, p.name, null, what => {
+    if (what === 'rename') { $('#renameBox').hidden = false; $('#rename').value = p.name; resize(); $('#rename').focus(); return }
+    if (p.total) emit({type:'remove', name:p.name})  // the parent answers why it cannot go
+    else { $('#rmText').textContent = `‘${p.name}’을 지도에서 지울까요?`; $('#rmBox').hidden = false; $('#rmBox').dataset.name = p.name }
+    resize()
+  })
+}
+$('#renameGo').onclick = () => {
+  const name = $('#rename').value.trim(); if (!name) return
+  closePlace(); if (name !== placeOf.name) emit({type:'rename', name:placeOf.name, new:name}); resize()
+}
+$('#rename').onkeydown = e => { if (e.key === 'Enter') $('#renameGo').click() }
+$('#renameNo').onclick = () => { closePlace(); resize() }
 $('#rmGo').onclick = () => { emit({type:'remove', name:$('#rmBox').dataset.name}); $('#rmBox').hidden = true; resize() }
 $('#rmNo').onclick = () => { $('#rmBox').hidden = true; resize() }
 window.addEventListener('message', e => {

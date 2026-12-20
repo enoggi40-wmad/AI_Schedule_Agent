@@ -14,7 +14,7 @@ from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO
 from agent.actions import (AgentContextV26, _audit, _commit_pending, _need_info, _resume_draft, _stage, _stage_create, _stage_create_session, _stage_delete_ids, _stage_delete_range, _stage_reschedule, _stage_bulk_reschedule, _stage_reschedule_plan, _stage_simple_todo, _stage_update, _tool, _user_evidence, _repeat_dates)
 from agent.actions import (_SCHEDULE_TITLE_METADATA, _audit_unchanged_registration, _domain_in_text, _revalidate_pending,
                            _registration_domain, _schedule_title)
-from agent.readers import _date, _snapshot, _explicit_ids, editable_todos_on
+from agent.readers import _date, _snapshot, _explicit_ids, editable_todos_on, end_after, year_for
 from agent.turn_state import NAMED_RENAME, Intent, active_operation, classify_turn, clear_work, tool_matches_intent
 from agent.registration_edit import registration_edit_turn
 from agent.creation_conflict import choice_notes, KEEP_BOTH, MOVE_EXISTING, NEW_TIME, SPLIT, overlap_question, suggested_times, validate_new_time
@@ -187,7 +187,7 @@ DB의 실제 정보가 필요하면 반드시 읽기 도구를 호출한다. 조
 '운동은 남겨줘'는 직전 삭제 요청의 날짜 범위를 유지하고 exclude_title_terms=['운동']으로 delete_sessions_in_range를 다시 호출하라.
 기간 삭제는 delete_sessions_in_range를 사용하면 Python이 해당 기간 회차 ID를 안전하게 선정한다.
 '그거', '나머지', '한 시간 늦춰'는 앞선 대화와 도구 조회 결과를 참조하되 모호하면 질문한다.
-날짜는 가능한 YYYY-MM-DD로 변환한다. 년도가 없으면 {today.year}년으로 해석하되 불확실하면 확인한다.
+날짜는 가능한 YYYY-MM-DD로 변환한다. 년도가 없으면 {today.year}년으로 해석하되{f' 1~2월은 {today.year + 1}년으로 해석하고' if today.month == 12 else ''} 불확실하면 확인한다.
 조회 도구는 즉시 실행 가능하지만 변경 도구는 승인 대기 제안만 만든다. 실제 DB 변경은 Python이 사용자 승인 후 실행한다.
 변경 제안이 만들어지면 사용자 승인을 기다려라. 승인 없이 완료했다고 절대 말하지 마라.
 고정 일정, 시간 충돌, 마감일, 반복 회차를 존중한다. 존재하지 않는 도구를 호출하지 마라.
@@ -280,12 +280,11 @@ def _user_range(raw, *, with_span=False):
     )
     if m:
         y1, m1, d1, y2, m2, d2 = m.groups()
-        year1 = int(y1 or _now_date().year)
-        year2 = int(y2 or year1)
-        bounds = _range(
-            f'{year1:04d}-{int(m1):02d}-{int(d1):02d}',
-            f'{year2:04d}-{int(m2 or m1):02d}-{int(d2):02d}'
-        )
+        year1 = int(y1 or year_for(int(m1), int(d1)))
+        start = f'{year1:04d}-{int(m1):02d}-{int(d1):02d}'
+        end = (f'{int(y2):04d}-{int(m2 or m1):02d}-{int(d2):02d}' if y2
+               else end_after(start, int(m2) if m2 else None, int(d2)))
+        bounds = _range(start, end)
         return (bounds, m.span()) if with_span else bounds
     return None
 def _user_title(raw, previous=''):

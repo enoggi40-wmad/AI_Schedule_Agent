@@ -134,8 +134,8 @@ class NowCard(unittest.TestCase):
                        ((self.now.date() + timedelta(days=1)).isoformat(), '09:00'))
         app = self.app()
         self.assertFalse([b for b in app.button if b.key == 'now_done_2'])
-        app.button(key='now_edit_2').click().run()
-        self.assertEqual(app.session_state['_home_open'], 2)
+        app.button(key='now_pick_title_2').click().run()  # [수정] unfolds the list; 제목 opens its window
+        self.assertEqual(app.text_input(key='dlg_title_2').value, '보고서 쓰기')
 
     def test_nothing_left_today(self):
         with db:

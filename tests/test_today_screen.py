@@ -1,6 +1,7 @@
 """The 오늘 screen: remaining work first, finished work folded, chat at the bottom, no internal IDs."""
 import os
 os.environ['TODO_AGENT_UNDO'] = '0'  # 6단계: this test checks the 승인 path; test_undo_screens.py checks 되돌리기
+os.environ['TODO_AGENT_FULL_LIST'] = '1'  # the app hides the list since 12-20; its table is checked here
 from contextlib import closing
 from datetime import time, timedelta
 import os
@@ -63,10 +64,15 @@ def main():
             assert "아침 운동" not in main_text.replace("\n".join(m.value for m in done.markdown), "")
 
             # 3. No internal IDs on screen; same titles are told apart by date.
+            assert not [s for s in app.selectbox if s.label == "다른 할 일 보기"], "hidden since 12-20"
+            os.environ["TODO_AGENT_OTHER_TODOS"] = "1"  # the feature itself is kept
+            app.run()
             [other] = [s for s in app.selectbox if s.label == "다른 할 일 보기"]
             labels = list(other.options)  # AppTest gives the shown labels
             assert not any("ID" in label for label in labels), labels
             assert len({label for label in labels if "서류 제출" in label}) == 2, labels
+            os.environ.pop("TODO_AGENT_OTHER_TODOS")
+            app.run()
             assert "TODO ID" not in main_text and "회차 ID" not in main_text
 
             # 4. Talk at the bottom, approve, and the card appears above on the next run.
@@ -83,11 +89,13 @@ def main():
             assert len(rows("todo")) == len(before[0]) + 1
             assert any("등록했어" in message for role, message in app.session_state.chat_log if role == "assistant")
 
-            # 4b. 수정 under a card: only the time form now (UI 1단계 removed the 제목·분류 form; that is edited on
-            # the 할 일 screen). With TODO_AGENT_UNDO=0 the change waits for 승인; the button reads 저장.
+            # 4b. The card's menu: 수정 → 날짜·시간·길이 opens a window with just that. With TODO_AGENT_UNDO=0 the change waits for 승인; the button reads 저장.
             before = rows("todo"), rows("work_sessions")
             assert not any(s.label == "분류" for s in app.selectbox), "no 분류 field inside the card"
             assert not any(b.label == "변경 제안 보기" for b in app.button)
+            assert not app.time_input, "no edit boxes inside the card since 12-20"
+            app.button(key="card_pick_time_31").click().run()
+            assert not app.exception, app.exception
             start_box = next(t for t in app.time_input if t.label == "시작")
             start_box.set_value(time(6, 5))
             next(b for b in app.button if b.label == "저장").click().run()
@@ -99,7 +107,7 @@ def main():
             assert rows("work_sessions") != before[1] and any(r[3] == "06:05" for r in rows("work_sessions")), rows("work_sessions")
             before = rows("todo"), rows("work_sessions")
             # Removing one session asks once more; 취소 keeps it.
-            next(b for b in app.button if b.label == "이 일정 삭제").click().run()
+            app.button(key="card_delete_31_0").click().run()
             assert not app.exception, app.exception
             assert any("삭제" in m.value and "변경 제안" in m.value for m in app.main.markdown)
             next(b for b in app.button if b.label == "취소" and b.key and b.key.startswith("home_no_")).click().run()
