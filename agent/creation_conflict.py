@@ -10,7 +10,8 @@ from services.legacy import TRAVEL_SHORT, session_collision, session_valid, trav
 NEW_TIME = '새 일정 시간 바꾸기'
 MOVE_EXISTING = '기존 일정 시간 바꾸기'
 KEEP_BOTH = '겹쳐도 그대로 저장'
-KEEP_GAP = '그대로 저장'  # UI 8단계: the same choice when the gap is only shorter than the travel time
+KEEP_GAP = '그대로 저장'
+SPLIT = '사이에 끼워 넣기'  # 12-18: the new schedule goes inside a longer one, which is cut in two  # UI 8단계: the same choice when the gap is only shorter than the travel time
 
 
 def creation_collision(args, *, exclude=None, planned_times=None):
@@ -33,12 +34,44 @@ def blocked_move(args, row):
     return ''
 
 
+def _minutes(clock):
+    return int(clock[:2]) * 60 + int(clock[3:5])
+
+
+def split_parts(args, original):
+    """12-18: ((start, minutes), (start, minutes)) of the two parts left when the new schedule goes inside the
+    existing one on the same day, or None. The existing one keeps its start and end ('기존 일정 그대로')."""
+    if not args.get('date') or not args.get('time') or original['work_date'] != args['date']:
+        return None
+    if original['fixed'] or str(original.get('todo_fixed')) in ('1', 'True'):
+        return None
+    old_start, new_start = _minutes(original['start_time']), _minutes(args['time'])
+    old_end, new_end = old_start + int(original['minutes']), new_start + int(args['minutes'])
+    if not (old_start < new_start and new_end < old_end) or old_end > 24 * 60:
+        return None  # only strictly inside, and not across midnight
+    clock = lambda m: f'{m // 60:02d}:{m % 60:02d}'  # noqa: E731
+    return (original['start_time'], new_start - old_start), (clock(new_end), old_end - new_end)
+
+
+def can_split(args, original):
+    """Inside, not fixed, and the new schedule meets nothing else."""
+    if not split_parts(args, original):
+        return False
+    other, _ = session_collision(args['date'], args['time'], args['minutes'], args.get('location', ''), None,
+                                 exclude_session_id=original['id'], travel=False)
+    return not other
+
+
 def conflict_state(args, row, reason):
     original = dict(_session(row['id']))
     blocked = blocked_move(args, original)
     travel = travel_sentence(row) if reason == TRAVEL_SHORT else ''
-    state = {'stage': 'choose', 'original': original, 'blocked': blocked, 'travel': travel}
-    return state, overlap_question(original, blocked, travel)
+    split = not travel and can_split(args, original)
+    state = {'stage': 'choose', 'original': original, 'blocked': blocked, 'travel': travel, 'split': split}
+    question = overlap_question(original, blocked, travel)
+    if split:
+        question = question.replace('겹쳐요. ', f"겹쳐요. ‘{original['title']}’ 사이에 끼워 넣을 수도 있어요. ", 1)
+    return state, question
 
 
 def overlap_question(original, blocked='', travel=''):

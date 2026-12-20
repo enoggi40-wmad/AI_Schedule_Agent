@@ -159,7 +159,9 @@ class RegistrationEdit(unittest.TestCase):
             self.assertFalse(app.exception)
         def buttons():
             # UI 2·3단계: the tab bar, 새 채팅, the ◀ ▶ day buttons and the AI open/close buttons are always there; only the proposal's buttons count here.
-            return [b.label for b in app.main.button if not (b.key or '').startswith(('tab_', 'new_chat', 'day_', 'ai_'))]
+            # 12-18: with no to-do yet the 일정 screen also has [AI에게 첫 일정 말하기] (drawn above the chat in the same run).
+            return [b.label for b in app.main.button
+                    if not (b.key or '').startswith(('tab_', 'new_chat', 'day_', 'ai_', 'start_'))]
         app.chat_input[0].set_value(CREATE).run()
         for label, value in [('분류', 'Careers'), ('내용', '계정 삭제 신청 30분')]:
             self.assertEqual(buttons(), ['승인', '정정', '취소'])

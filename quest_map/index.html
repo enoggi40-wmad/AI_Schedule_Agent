@@ -96,7 +96,7 @@ button:focus-visible, input:focus-visible {outline:2px solid var(--accent);outli
 const $ = s => document.querySelector(s)
 const map = $('#map'), svg = map.querySelector('svg')
 let data = {places:[], links:[], todos:[]}, edit = false, first = null, ask = null, sel = null
-let menuFor = null, placeFor = null, drag = null, moved = false, height = 0, picked = null
+let menuFor = null, placeFor = null, drag = null, moved = false, height = 0, picked = null, addAsked = 0
 function send(type, extra) {
   window.parent.postMessage({isStreamlitMessage:true, type:'streamlit:' + type, ...extra}, location.origin)
 }
@@ -251,6 +251,8 @@ window.addEventListener('message', e => {
     // changes, and must not pull the list back from a place the user tapped since (12-16 bug).
     const s = e.data.args.select
     if (s && s.n !== picked) { picked = s.n; sel = s.name }
+    const opening = e.data.args.open_add || 0  // [장소 추가] on the first screen opens the add box, once
+    if (opening > addAsked) { addAsked = opening; $('#addBox').hidden = false; setTimeout(() => $('#newName').focus(), 50) }
     draw()
   }
 })

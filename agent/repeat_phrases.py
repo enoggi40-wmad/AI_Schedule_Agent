@@ -125,6 +125,8 @@ def title_of(text):
         rest = _FILLER.sub(' ', rest)
     rest = re.sub(r'\s+', ' ', rest).strip()
     rest = re.sub(r'(?:을|를)$', '', rest).strip()
+    from agent.casual import tidy_title
+    rest = tidy_title(rest)  # 12-18: '영어공부 싶은데 시간은 니가 정' → '영어공부'
     return rest if 1 <= len(rest) <= 40 else ''
 
 

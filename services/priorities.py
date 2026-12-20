@@ -205,7 +205,10 @@ def recommend_text(now=None):
     if len(items) == 1:
         text = f"먼저 할 일은 ‘{title}’{'이에요' if _object(title) == '을' else '예요'}."
         if first['reasons'] and f'‘{title}’' not in head:  # not twice: '지금은 ‘DB공부’ 할 시간이에요' said it
-            text += ' ' + first['reasons'][0].rstrip('.') + '.'
+            # 12-18: the model's line when the 일정 screen already has it (the chat never waits for the model).
+            from services.priority_reasons import reasons
+            line = reasons(items, (now or korea_now()).date().isoformat(), ask=False)[0]
+            text += ' ' + line.rstrip('.') + '.'
     else:
         names = ', '.join('‘' + item['todo']['title'] + '’' for item in items)
         text = f'먼저 할 일은 {names} 순서예요.'

@@ -19,6 +19,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 os.environ['TODO_AGENT_DB_PATH'] = str(Path(tempfile.mkdtemp(prefix='measure-')) / 'measure.sqlite')
 os.environ.setdefault('TODO_AGENT_DEBUG', '0')
+# 12-18: the same clock every run (Wednesday 10:00), so date and time-of-day sentences do not drift.
+os.environ.setdefault('TODO_AGENT_NOW', '2026-12-16T10:00')
 
 from agent.actions import AgentContextV26  # noqa: E402  (after the temp DB path is set)
 from agent.controller import agent_turn_v26  # noqa: E402

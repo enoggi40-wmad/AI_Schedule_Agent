@@ -15,7 +15,7 @@ _WRITE = r'(?:변경|수정|저장|작성|기록|바꿔|적어|써)(?:\s*해)?\s
 _ENDING = r'(?:\s*해)?\s*(?:줘|주세요)?[.!?]?'
 _REQUESTS = (
     ('note', re.compile(rf'(?P<target>.+?)\s+{_NOTE}(?:에|를|을)?\s*[:：]\s*(?P<value>.+)', re.S)),
-    ('note', re.compile(rf'(?P<target>.+?)\s+{_NOTE}에\s+(?P<value>.+?)(?:라고)?\s+{_WRITE}[.!?]?', re.S)),
+    ('note', re.compile(rf'(?P<target>.+?)\s+{_NOTE}에\s+(?P<value>.+?)(?:이?라고)?\s+{_WRITE}[.!?]?', re.S)),
     ('note', re.compile(rf'(?P<target>.+?)\s+{_NOTE}(?:를|을)?\s+(?P<value>.+?)(?:으로|로)\s+{_WRITE}[.!?]?', re.S)),
     ('note_read', re.compile(rf'(?P<target>.+?)\s+{_NOTE}(?:를|만|도)?\s*{_READ}[.!?]?')),
     ('check_read', re.compile(rf'(?P<target>.+?)\s+(?:진행률|{_CHECKLIST})(?:을|를|만|도)?\s*{_READ}[.!?]?')),
@@ -34,7 +34,7 @@ _ASK_ITEMS_TEXT = ('추가할 세부 할 일을 알려줘. 한 줄에 하나씩 
 # A finished sentence ("고마워", "몇 시야?") is a new message, not a sub-task name.
 _SENTENCE_END = re.compile(r'(?:[?？]|(?:줘|요|다|까|야|어|아|워|지|해|네|래|게)[.!~]*)$')
 # Dates and clock times mean a schedule request; "3장 작성" or "2시간 공부" are still sub-tasks.
-_SCHEDULE_WORDS = re.compile(r'일정|회차|세션|TODO|등록|내일|오늘|모레|제목|오전|오후|\d{1,2}\s*시(?!간)|'
+_SCHEDULE_WORDS = re.compile(r'일정|회차|세션|TODO|등록|내일|오늘|모레|제목|오전|오후|장소|위치|매주|매일|\d{1,2}\s*시(?!간)|'
                              r'\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}:\d{2}', re.I)
 # Answers to the question asked right after a TODO is registered.
 _OFFER_NOTE = re.compile(rf'{_NOTE}\s*[:：]\s*(?P<value>.+)', re.S)
@@ -58,6 +58,16 @@ def _find_target(target):
         if rows:
             return rows
     return []
+
+
+def _find_part(target):
+    """One open TODO whose title contains the name ('과제' → '과제 제출'), else []."""
+    name = _unquote(target.removesuffix('의').strip())
+    if len(name) < 2:
+        return []
+    rows = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' AND title LIKE ? "
+                      "ORDER BY id", (f'%{name}%',)).fetchall()
+    return rows if len(rows) == 1 else []
 
 
 def _apply_request(ctx, row, request, reply):
@@ -189,6 +199,8 @@ def detail_turn(raw, ctx, reply):
             value = value[explicit.end():]
         referential = parts.get('ref') or target in {'그 TODO', '그 항목', '그 할 일'}
         rows = _find_target(f'TODO ID:{previous}' if previous else '') if referential else _find_target(target)
+        if not rows and not referential and mode in ('note', 'note_read', 'check_read'):
+            rows = _find_part(target)  # 12-18: '과제 메모에 …' for the TODO '과제 제출'
         if mode == 'check_add' and not explicit and not referential:
             # Ordinary calendar registration ("...에 일정 추가") keeps its own flow.
             if (not rows and not _SEPARATOR.search(value)) or re.search(r'(?:일정|회차|세션)(?:을|를)?$', value):
@@ -199,7 +211,7 @@ def detail_turn(raw, ctx, reply):
         ctx.messages.append({'role': 'user', 'content': raw})
         request = {'mode': mode, 'value': value, 'state': parts.get('state')}
         if not rows:
-            return reply(ctx, 'needs_information', '어느 TODO인지 확인할 수 없어. TODO ID와 요청 내용을 알려줘.')
+            return reply(ctx, 'needs_information', f"‘{_unquote(target) or '그'}’ 할 일을 찾지 못했어요. 제목을 그대로 말해 주세요.")
         if len(rows) > 1:
             ctx.detail_selection = {'request': request, 'candidates': {r['id']: dict(r) for r in rows}}
             choices = '\n'.join(f"{i}. {r['title']} ({r['domain']}, TODO ID:{r['id']})"

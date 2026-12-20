@@ -27,7 +27,7 @@ def instant(pending):
         return False
     action, args = pending['action'], pending['args']
     if action == 'create_todo':
-        return not args.get('allow_overlap') and not pending.get('conflict_move')
+        return not args.get('allow_overlap') and not pending.get('conflict_move')  # a split is saved at once too
     if action == 'create_session':
         return not args.get('allow_overlap')
     if action == 'reschedule_session':
@@ -123,7 +123,7 @@ def undo(rec):
 
 _DONE = (('추가할까요?', '추가했어요.'), ('바꿀까요?', '바꿨어요.'), ('줄일까요?', '줄였어요.'), ('늘릴까요?', '늘렸어요.'),
          ('옮길까요?', '옮겼어요.'), ('더할까요?', '더했어요.'), ('완료할까요?', '완료했어요.'), ('처리할까요?', '처리했어요.'),
-         ('저장할까요?', '저장했어요.'))
+         ('저장할까요?', '저장했어요.'), ('넣을까요?', '넣었어요.'), ('줄어요.', '줄었어요.'))
 
 
 def done_text(summary):
@@ -150,7 +150,7 @@ def _particle(word):
     return '이' if 0 <= code < 11172 and code % 28 else '가'
 
 
-HINT = '잘못됐으면 [되돌리기]를 누르거나 ‘되돌려줘’라고 말해 주세요.'
+HINT = '잘못됐으면 [되돌리기]나 ‘되돌려줘’.'
 
 
 def save_now(ctx):

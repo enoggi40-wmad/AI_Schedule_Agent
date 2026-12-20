@@ -3,14 +3,27 @@
 Note: importing this module initializes the configured database.
 Set TODO_AGENT_DB_PATH before importing it.
 """
+import os
 import sqlite3
 import threading
 from datetime import datetime, timezone, timedelta
 from config import MODEL, OLLAMA_URL, DB_PATH, DATA_DIR
 
+def _clock_offset():
+    """12-18: TODO_AGENT_NOW='2026-12-16T10:00' starts the clock there (measure runs on a test DB only)."""
+    fixed = os.environ.get('TODO_AGENT_NOW')
+    if not fixed or not os.environ.get('TODO_AGENT_DB_PATH'):
+        return timedelta(0)
+    start = datetime.fromisoformat(fixed).replace(tzinfo=timezone(timedelta(hours=9)))
+    return start - datetime.now(timezone(timedelta(hours=9)))
+
+
+_OFFSET = _clock_offset()
+
+
 def korea_now():
     # Windows에서도 tzdata 설치 없이 한국 표준시 사용
-    return datetime.now(timezone(timedelta(hours=9)))
+    return datetime.now(timezone(timedelta(hours=9))) + _OFFSET
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 DB_LOCK = threading.RLock()

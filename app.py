@@ -14,13 +14,15 @@ from agent import todo_editor
 from agent.controller import agent_turn_v26, detail_form_turn
 from agent.field_edit import FIELDS, SUPPORTED
 from agent.registration_edit import CREATE_FIELDS, LABELS
-from agent.creation_conflict import KEEP_BOTH, KEEP_GAP, MOVE_EXISTING, NEW_TIME
+from agent.creation_conflict import KEEP_BOTH, KEEP_GAP, MOVE_EXISTING, NEW_TIME, SPLIT
 from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
 from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
 from agent.navigation import read_day, screen_title, with_ro
-from services.priorities import empty_message, now_line, top_three
-from services.overlaps import overlap_pairs, overlap_text, travel_gaps, travel_note
+from services.priorities import empty_message, top_three
+from services.overlaps import _span as overlap_span, overlap_pairs, overlap_text, travel_gaps, travel_note
+from services import priority_reasons
+from first_screen import FIRST_EXAMPLES, has_todos, start_block
 from agent.readers import YES_WORDS
 from calendar_ui import open_calendar_day, render_calendar
 from todo_list_schedule_ui import basic_fields, iso_value
@@ -115,6 +117,21 @@ body:has(.cal-month) [data-testid="stHorizontalBlock"]:has(> :nth-child(7)) > *,
  overflow-y:auto;padding:1rem .9rem 1.5rem;animation:cal-slide .22s ease-out}
 @keyframes cal-slide {from {transform:translateX(100%)} to {transform:none}}
 .st-key-cal_month {max-width:720px;margin:0 auto;width:100%}
+[class*="st-key-start_"]:not([class*="st-key-start_chat"]) {border-color:var(--ui-accent)!important}
+[class*="st-key-start_chat_"] button {min-height:48px;font-size:1rem}
+/* 12-18: 지금 할 일 card, 먼저 할 일 with one reason each, and the '지금' line in the day's cards. */
+.st-key-now_card {border-color:var(--ui-accent)!important}
+.now-head {display:flex;justify-content:space-between;align-items:baseline;font-size:.85rem;color:var(--ui-muted)}
+.now-head b {color:var(--ui-accent);font-size:.95rem}
+.now-title {font-size:1.35rem;font-weight:700;line-height:1.3;margin:.15rem 0;overflow-wrap:anywhere}
+.now-meta {font-size:.85rem;color:var(--ui-muted);font-variant-numeric:tabular-nums}
+.st-key-now_buttons [data-testid="stHorizontalBlock"] {flex-wrap:nowrap!important;gap:.5rem}
+.st-key-now_buttons [data-testid="stColumn"] {min-width:0!important;flex:1 1 0!important}
+.first-why {margin:.35rem 0 0;padding-left:1.2rem}
+.first-why li {margin:.15rem 0;line-height:1.35}
+.first-why li span {display:block;font-size:.82rem;color:var(--ui-muted)}
+.now-line {display:flex;align-items:center;gap:.5rem;color:var(--ui-accent);font-size:.75rem;margin:-.1rem 0}
+.now-line::before, .now-line::after {content:'';flex:1;border-top:1px solid var(--ui-accent);opacity:.6}
 /* A travel-time warning sits between the two cards it is about, like a link between them. */
 .travel-gap {margin:-.2rem 0 -.2rem 1.1rem;padding:.15rem 0 .15rem .8rem;border-left:2px dashed #9a5a00;
  color:#e0a64a;font-size:.82rem;line-height:1.35}
@@ -387,6 +404,8 @@ def chat_edit_controls(ctx):
         if stage != 'choose':
             for clock in conflict['choices']:
                 button(clock, clock)
+        if stage == 'choose' and conflict.get('split'):
+            button(SPLIT, SPLIT)  # 12-18: cut the longer schedule in two around the new one
         keep = KEEP_GAP if conflict.get('travel') else KEEP_BOTH  # UI 8단계: only the travel gap is short
         button(keep, keep)
         if stage != 'new':
@@ -700,21 +719,97 @@ def go_to_offer(day):
         st.session_state.chat_log.append(('assistant', f'화면을 {with_ro(screen_title(day))} 바꿨어요.'))
 
 
-def first_three():
-    """먼저 할 일: the same three the chat gives for '뭐부터 할까?'. A recommendation only."""
+def first_three(shown=None):
+    """먼저 할 일: the same three the chat gives for '뭐부터 할까?'. A recommendation only.
+
+    12-18 2단계: each one gets one short reason; the local model rewords the code's facts (checked, cached,
+    and the code's own reason when the model is slow or says something the facts do not)."""
     with agent.DB_LOCK:
         items = top_three()
         empty = '' if items else empty_message()
-        now_text = now_line(items=items) if items else ''
+    if shown is not None and [item['todo']['id'] for item in items] == [shown]:
+        return  # the one to-do is already the 지금 할 일 card: not twice
     with st.container(border=True, key='first_three'):
-        # UI 6단계: one line in order and one sentence about now, not a numbered list with reasons.
         if items:
-            order = ' → '.join(f"‘{html.escape(item['todo']['title'])}’" for item in items)
-            st.markdown(f'**먼저 할 일**\u2003{order}')
-            st.caption(now_text)
+            why = priority_reasons.reasons(items, agent.korea_now().date().isoformat())
+            rows = ''.join(f"<li><b>{html.escape(item['todo']['title'])}</b><span>{html.escape(line)}</span></li>"
+                           for item, line in zip(items, why))
+            st.markdown(f'**먼저 할 일**<ol class="first-why">{rows}</ol>', unsafe_allow_html=True)
         else:
             st.markdown('**먼저 할 일**')
             st.caption(empty)
+
+
+def _left(minutes):
+    hours, rest = divmod(max(1, minutes), 60)
+    return f'{hours}시간 {rest}분' if hours and rest else f'{hours}시간' if hours else f'{rest}분'
+
+
+def _now_done(tid):
+    snapshot = todo_editor.todo_snapshot(tid)
+    if snapshot is not None:
+        _home_propose(tid, lambda: todo_editor.prepare_edit(snapshot, {'progress': '완료'}))
+        st.session_state['_home_undo'] = st.session_state.agent_ctx.last_change
+
+
+def _home_undo(rec):
+    ctx = st.session_state.agent_ctx
+    st.session_state.pop('_home_undo', None)
+    if ctx.last_change is not rec:
+        st.session_state['_home_notice'] = ('error', '되돌릴 변경이 없어요. 그 뒤에 다른 변경이 있었어요.')
+        return
+    try:
+        st.session_state['_home_notice'] = ('success', plain(todo_editor.undo(ctx)))
+    except agent.AgentError as exc:
+        st.session_state['_home_notice'] = ('error', plain(str(exc)))
+
+
+def now_card(todos, sessions_by_todo, remaining, now):
+    """12-18 3단계: '지금 할 일' at the top of today: the session on now (with the time left) or the next one."""
+    spans = []
+    for tid in remaining:
+        for session in sessions_by_todo[tid]:
+            if session.get('quest_type') == '완료':
+                continue
+            try:
+                start, end = overlap_span(session)
+            except (TypeError, ValueError):
+                continue
+            if end > now:
+                spans.append((start, end, tid, session))
+    spans.sort(key=lambda span: (span[0], span[3]['id']))
+    on = next((span for span in spans if span[0] <= now), None)
+    span = on or (spans[0] if spans else None)
+    with st.container(border=True, key='now_card'):
+        if span is None:
+            st.markdown('**지금 할 일**')
+            st.caption('오늘 남은 일정이 없어요. 수고했어요!' if remaining or sessions_by_todo
+                       else '오늘 잡힌 일정이 없어요.')
+            return
+        start, end, tid, session = span
+        todo = todos[tid]
+        minutes = int((end - now).total_seconds() // 60) if on else int((start - now).total_seconds() // 60)
+        when = f'{_left(minutes)} 남음' if on else f'{_left(minutes)} 뒤 시작'
+        place = (session.get('location') or todo['location'] or '').strip()
+        detail = format_session_interval(session) + (f' · {place}' if place else '')
+        head = '지금 할 일' if on else '다음 할 일'
+        st.markdown(f'<div class="now-head"><span>{head}</span><b>{html.escape(when)}</b></div>'
+                    f'<div class="now-title">{html.escape(todo["title"] or "")}</div>'
+                    f'<div class="now-meta">{html.escape(detail)}</div>', unsafe_allow_html=True)
+        # [완료] finishes the to-do, so it is shown only for its last session (a daily one keeps going).
+        later = [s for s in sessions_by_todo[tid] if s['id'] != session['id'] and s.get('quest_type') != '완료'
+                 and overlap_span(s)[0] > start]
+        with agent.DB_LOCK:
+            ahead = agent.db.execute('SELECT 1 FROM work_sessions WHERE todo_id=? AND work_date>? LIMIT 1',
+                                     (tid, now.date().isoformat())).fetchone()
+        buttons = st.container(key='now_buttons')
+        done, edit = buttons.columns(2)
+        if not later and not ahead:
+            done.button('완료', key=f'now_done_{tid}', type='primary', use_container_width=True,
+                        on_click=_now_done, args=(tid,))
+        edit.button('수정', key=f'now_edit_{tid}', use_container_width=True,
+                    on_click=st.session_state.__setitem__, args=('_home_open', tid))
+    return tid
 
 
 def today_view():
@@ -725,8 +820,8 @@ def today_view():
     st.session_state.setdefault('quest_date', agent.korea_now().date())
     day = day_header()
     alert = st.empty()  # '일정이 겹쳐요!' goes at the top, filled once the day is read
-    if day == agent.korea_now().date():
-        first_three()
+    today = day == agent.korea_now().date()
+    top = st.container()  # 지금 할 일 and 먼저 할 일, filled once the day is read
     with agent.DB_LOCK:
         # Reading the day must not replace the chat's latest query targets.
         result = agent._read_quest_log({'date': day.isoformat()}, agent.AgentContextV26())
@@ -744,6 +839,23 @@ def today_view():
     notice = st.session_state.pop('_home_notice', None)
     if notice:
         getattr(st, notice[0])(notice[1])
+    rec = st.session_state.get('_home_undo')
+    if rec is not None and rec is st.session_state.agent_ctx.last_change and notice:
+        st.button('되돌리기', key=f'home_undo_{id(rec)}', icon=':material/undo:', on_click=_home_undo, args=(rec,))
+    elif rec is not None and not notice:
+        st.session_state.pop('_home_undo', None)
+    now = agent.korea_now().replace(tzinfo=None)
+    if today and sessions_by_todo:
+        with top:
+            now_tid = now_card(todos, sessions_by_todo, remaining, now)
+    first_time = not todos
+    if first_time:
+        with top:
+            start_block('today', '“내일 오후 3시에 교수님 면담 추가해줘”처럼 말하면 AI가 일정으로 넣어 줘요. '
+                                 '말한 일정은 여기와 캘린더, 할 일 화면에 바로 보여요.')
+    elif today:
+        with top:
+            first_three(now_tid if today and sessions_by_todo else None)
     # Both kept with [겹쳐도 그대로 저장]: say so in red until one of them is moved.
     pairs = overlap_pairs([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'])
     overlapping = {s['id'] for pair in pairs for s in pair}
@@ -759,7 +871,13 @@ def today_view():
         short.setdefault(second['todo_id'], []).append(
             travel_note(origin, destination, need, gap, todos[second['todo_id']]['title']))
     if remaining:
+        line_drawn = not today
         for tid in remaining:
+            if not line_drawn and all(overlap_span(s)[0] > now for s in sessions_by_todo[tid]
+                                      if s.get('quest_type') != '완료'):
+                # 12-18: a thin '지금' line between what has started and what is still ahead today.
+                st.markdown(f'<div class="now-line"><span>지금 {now:%H:%M}</span></div>', unsafe_allow_html=True)
+                line_drawn = True
             for note in short.get(tid, ()):
                 st.markdown(f'<div class="travel-gap">🚶 {html.escape(note)}</div>', unsafe_allow_html=True)
             day_card(todos[tid], sessions_by_todo[tid])
@@ -769,7 +887,7 @@ def today_view():
                           on_click=st.session_state.__setitem__, args=('_home_open', tid))
     elif done:
         st.success('이 날짜의 일정을 모두 끝냈어.')
-    else:
+    elif not first_time:
         st.info('이 날짜에 잡힌 일정이 없어요. AI에게 "내일 오후 3시에 공부 1시간"처럼 말해서 추가해 보세요.')
     if done:
         with st.expander(f'완료 {len(done)}개'):
@@ -881,7 +999,7 @@ user_text = input_col.chat_input('AI로 일정 관리해 보세요') or example
 voice_input(mic_col.container(key='voice_box'), chat_panel.container(key='voice_check'))
 if not st.session_state.chat_log and not user_text and not st.session_state.agent_ctx.pending:
     examples.caption('평소 말투로 말하면 돼요. 작은 변경은 바로 저장하고 [되돌리기]로 되돌릴 수 있어요.')
-    for number, sample in enumerate(EXAMPLES):
+    for number, sample in enumerate(EXAMPLES if has_todos() else FIRST_EXAMPLES):  # 12-18: first sentences
         examples.button(sample, key=f'example_{number}', use_container_width=True,
                         on_click=st.session_state.__setitem__, args=('_example', sample))
 with conversation:

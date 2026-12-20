@@ -3,6 +3,7 @@ data/*.db
 data/*.db-*
 data/*.sqlite3
 data/logs/
+data/*/
 data/todo_calendar.html
 *.pyc
 __pycache__/

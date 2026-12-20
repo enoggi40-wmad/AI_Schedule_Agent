@@ -209,3 +209,230 @@ def free_time_answer(text):
     spans = [f'{clock(s)}~{clock(e)}' for s, e in gaps[:3]]
     tail = f' 외 {len(gaps) - 3}곳' if len(gaps) > 3 else ''
     return f"{where}에는 {', '.join(spans)}{tail}이 비어 있어요."
+
+
+# ---- 12-18: questions the language model used to answer with no result or made-up numbers ----
+
+_CHANGE = re.compile(r'옮|미뤄|미루|삭제|지워|등록|추가|바꿔|넣어|수정|취소|완료|늘려|줄여')
+_NUMBER = {'한': 1, '두': 2, '세': 3, '네': 4, '다섯': 5, '여섯': 6}
+_CATEGORY = (('공부', 'Class Study'), ('진로', 'Careers'), ('일', 'Careers'), ('알바', 'Careers'),
+             ('약속', 'Relationship'), ('친구', 'Relationship'), ('운동', 'Lifestyle'), ('생활', 'Lifestyle'))
+
+
+def _span_words(text):
+    """'오늘', '이번 주', '다음주', '이번 달' → (start, end, name) or None."""
+    today = korea_now().date()
+    monday = today - timedelta(days=today.weekday())
+    compact = re.sub(r'\s+', '', text)
+    for word, start, end, name in (
+            ('오늘', today, today, '오늘'), ('내일', today + timedelta(1), today + timedelta(1), '내일'),
+            ('낼', today + timedelta(1), today + timedelta(1), '내일'),
+            ('모레', today + timedelta(2), today + timedelta(2), '모레'),
+            ('다음주', monday + timedelta(7), monday + timedelta(13), '다음 주'),
+            ('담주', monday + timedelta(7), monday + timedelta(13), '다음 주'),
+            ('지난주', monday - timedelta(7), monday - timedelta(1), '지난주'),
+            ('저번주', monday - timedelta(7), monday - timedelta(1), '지난주'),
+            ('이번주', monday, monday + timedelta(6), '이번 주')):
+        if word in compact:
+            return start, end, name
+    if '이번달' in compact:
+        first = today.replace(day=1)
+        last = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        return first, last, '이번 달'
+    return None
+
+
+def _span_label(start, end, name):
+    if start == end:
+        return day_label(start)
+    s, e = start, end
+    span = f'{s.month}월 {s.day}일~{e.day}일' if s.month == e.month else f'{_short_day(s)}~{_short_day(e)}'
+    return f'{name}({span})'
+
+
+def _hours(minutes):
+    h, m = divmod(int(minutes), 60)
+    return f'{h}시간 {m}분' if h and m else f'{h}시간' if h else f'{m}분'
+
+
+_DEADLINES = re.compile(r'마감\s*(?:이|인|일|날)?\s*(?:뭐|남은|남았|있|어떤|몇)|남은\s*마감|마감\s*(?:목록|알려|보여)')
+
+
+def deadlines_answer(text):
+    """'이번주 마감 뭐 남았어?' → '이번 주(12월 14일~20일) 남은 마감은 2개예요. ‘과제’ 12월 18일(금), …'"""
+    if not _DEADLINES.search(text) or _CHANGE.search(text):
+        return None
+    span = _span_words(text)
+    today = korea_now().date()
+    start, end, name = span or (today, today + timedelta(days=6), '앞으로 일주일')
+    start = max(start, today)
+    rows = db.execute("SELECT * FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' "
+                      "AND deadline!='' AND substr(deadline,1,10) BETWEEN ? AND ? ORDER BY deadline, id",
+                      (start.isoformat(), end.isoformat())).fetchall()
+    late = db.execute("SELECT count(*) FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료' "
+                      "AND deadline!='' AND substr(deadline,1,10) < ?", (today.isoformat(),)).fetchone()[0]
+    head = name if span is None else _span_label(*(span[:2]), span[2])
+    tail = f' 마감이 지난 할 일도 {late}개 있어요.' if late else ''
+    if not rows:
+        return f'{head}에 남은 마감은 없어요.{tail}'
+    items = [f"‘{r['title']}’ {_short_day(r['deadline'][:10])}" for r in rows[:3]]
+    more = f' 외 {len(rows) - 3}개' if len(rows) > 3 else ''
+    return f"{head} 남은 마감은 {len(rows)}개예요. {', '.join(items)}{more}.{tail}"
+
+
+_TOTAL = re.compile(r'몇\s*시간|총\s*얼마|얼마나\s*(?:돼|되|해|했|하)|시간\s*(?:합계|총)')
+
+
+def total_time_answer(text):
+    """'이번주에 공부 시간 총 몇 시간이야?' → summed from the sessions, never guessed."""
+    if not _TOTAL.search(text) or _CHANGE.search(text) or re.search(r'걸려|걸릴|할\s*시간\s*(?:찾|있)', text):
+        return None
+    span = _span_words(text)
+    word, domain = next(((w, d) for w, d in _CATEGORY if re.search(w + r'(?!정)', text)), (None, None))
+    if span is None and word is None:
+        return None
+    today = korea_now().date()
+    start, end, name = span or (today - timedelta(days=today.weekday()),
+                                today - timedelta(days=today.weekday()) + timedelta(6), '이번 주')
+    from agent.readers import _session_query
+    rows = [r for r in _session_query(start.isoformat(), end.isoformat(), include_completed=True)
+            if not r['canceled'] and (domain is None or r['domain'] == domain)]
+    label = {'Class Study': '공부', 'Careers': '진로·일', 'Relationship': '사람·관계', 'Lifestyle': '생활'}.get(domain)
+    what = f'{label} 일정' if label else '일정'
+    head = _span_label(start, end, name)
+    if not rows:
+        return f'{head} {what}은 없어요.'
+    total = sum(int(r['minutes'] or 0) for r in rows)
+    now = korea_now().replace(tzinfo=None)
+    passed = sum(int(r['minutes'] or 0) for r in rows
+                 if datetime.fromisoformat(f"{r['work_date']}T{r['start_time']}")
+                 + timedelta(minutes=int(r['minutes'] or 0)) <= now)
+    text_ = f'{head} {what}은 {len(rows)}개, 모두 {_hours(total)}이에요.'
+    if 0 < passed < total:
+        text_ += f' 그중 {_hours(passed)}은 이미 지났어요.'
+    return text_
+
+
+_SLOT = re.compile(r'(?P<amount>\d+|한|두|세|네|다섯|여섯)\s*시간\s*(?P<half>반)?\s*(?:정도|쯤)?|(?P<minutes>\d+)\s*분')
+_SLOT_ASK = re.compile(r'(?:할|있을|낼|쓸|비는|빈)\s*(?:시간|때)\s*(?:좀\s*)?(?:찾아|있|언제|알려|추천|어때)|'
+                       r'언제\s*(?:하면|할까|가능)')
+
+
+def free_gaps(day, lo=9 * 60, hi=22 * 60):
+    """[(start, end), …] in minutes of the free time on that day between lo and hi (from the next half hour today)."""
+    from agent.readers import _session_query
+    if day == korea_now().date():
+        now = korea_now()
+        lo = max(lo, -(-(now.hour * 60 + now.minute) // 30) * 30)
+    busy = []
+    for r in _session_query(day.isoformat(), day.isoformat(), include_completed=True):
+        if r['canceled']:
+            continue
+        h, m = map(int, r['start_time'].split(':'))
+        busy.append((h * 60 + m, h * 60 + m + int(r['minutes'] or 0)))
+    gaps, cursor = [], lo
+    for s, e in sorted(busy):
+        if s > cursor:
+            gaps.append((cursor, min(s, hi)))
+        cursor = max(cursor, e)
+    if cursor < hi:
+        gaps.append((cursor, hi))
+    return [(s, e) for s, e in gaps if e > s]
+
+
+def _clock(m):
+    return f'{m // 60:02d}:{m % 60:02d}'
+
+
+def slot_answer(text):
+    """'내일 2시간 정도 공부할 시간 찾아줘' → '내일 2시간 할 수 있는 때는 09:00~11:00, 16:00~18:00이에요. …'"""
+    amount = _SLOT.search(text)
+    if not amount or not _SLOT_ASK.search(text) or _CHANGE.search(text):
+        return None
+    if amount['minutes']:
+        need = int(amount['minutes'])
+    else:
+        hours = int(amount['amount']) if amount['amount'].isdigit() else _NUMBER[amount['amount']]
+        need = hours * 60 + (30 if amount['half'] else 0)
+    if not 10 <= need <= 12 * 60:
+        return None
+    span = _span_words(text)
+    today = korea_now().date()
+    days = [span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)] if span else [today, today + timedelta(1)]
+    found = []
+    for day in days:
+        if day < today:
+            continue
+        for s, e in free_gaps(day):
+            start = s
+            while start + need <= e and len(found) < 3:  # a long free stretch: morning, afternoon, evening
+                found.append((day, start))
+                start = max(start + need, -(-(start + 4 * 60) // 60) * 60)
+        if len(found) >= 3:
+            break
+    word = re.search(r'([가-힣A-Za-z]+)\s*(?:할|낼|쓸)\s*(?:시간|때)', text)
+    what = word.group(1) if word and word.group(1) not in {'정도', '쯤', '반', '시간'} else '일정'
+    if not found:
+        where = _span_label(*span) if span else '오늘과 내일'
+        return f'{where}에는 {_hours(need)} 비는 때가 없어요. 다른 날을 말해 주세요.'
+    shown = found[:3]
+    if len({d for d, _ in shown}) == 1:
+        spans = [f'{day_label(shown[0][0])} ' + ', '.join(f'{_clock(s)}~{_clock(s + need)}' for _, s in shown)]
+    else:
+        spans = [f'{day_label(d)} {_clock(s)}~{_clock(s + need)}' for d, s in shown]
+    first_day, first_start = found[0]
+    example = f"‘{day_label(first_day)} {first_start // 60}시{' ' + str(first_start % 60) + '분' if first_start % 60 else ''}에 {what} {_hours(need)} 추가해줘’"
+    return f"{_hours(need)} 할 수 있는 때는 {', '.join(spans)}이에요. 넣으려면 {example}처럼 말해 주세요."
+
+
+_LEFT = re.compile(r'남은\s*(?:일정|스케줄|할\s*일)|(?:일정|스케줄)\s*(?:몇\s*개|얼마나)\s*남')
+
+
+def remaining_answer(text):
+    """'오늘 남은 일정 몇 개야' → '오늘 남은 일정은 1개예요. 13:00~23:00 공부(지금 하는 중).'"""
+    if not _LEFT.search(text) or _CHANGE.search(text):
+        return None
+    span = _span_words(text)
+    today = korea_now().date()
+    if span and span[0] != today:
+        return None
+    from agent.readers import _session_query
+    now = korea_now().replace(tzinfo=None)
+    rows = []
+    for r in _session_query(today.isoformat(), today.isoformat()):
+        start = datetime.fromisoformat(f"{r['work_date']}T{r['start_time']}")
+        if start + timedelta(minutes=int(r['minutes'] or 0)) > now:
+            rows.append((r, start <= now))
+    if not rows:
+        return '오늘 남은 일정은 없어요.'
+    items = [_item(r) + (' (지금 하는 중)' if on else '') for r, on in rows[:3]]
+    more = f' 외 {len(rows) - 3}개' if len(rows) > 3 else ''
+    return f"오늘 남은 일정은 {len(rows)}개예요. {', '.join(items)}{more}."
+
+
+_TRAVEL = re.compile(r'이동\s*(?:시간|거리)?\s*(?:은|이)?\s*(?:괜찮|충분|돼|되|문제|어때|빠듯|모자|부족)')
+
+
+def travel_answer(text):
+    """12-18: '이동 시간 괜찮아?' → the pairs of schedules whose gap is shorter than the travel time (today by default)."""
+    if not _TRAVEL.search(text) or _CHANGE.search(text):
+        return None
+    from agent.readers import _session_query
+    from services.legacy import own_place
+    from services.overlaps import travel_gaps, travel_note
+    spans = _span_words(text)
+    start, end, name = spans if spans else (korea_now().date(), korea_now().date(), '오늘')
+    rows = [dict(r) for r in _session_query(start.isoformat(), end.isoformat())]
+    by_day = {}
+    for row in rows:
+        by_day.setdefault(row['work_date'], []).append(row)
+    notes, later = [], []
+    for day in sorted(by_day):
+        for _first, second, origin, destination, need, gap in travel_gaps(
+                by_day[day], lambda s: own_place(s.get('location'), s['todo_id'], s['id'])):
+            prefix = '' if start == end else f'{_short_day(day)} '
+            notes.append(prefix + travel_note(origin, destination, need, gap, second['title']))
+            later.append(second['title'])
+    if not notes:
+        return f'{_span_label(start, end, name)} 일정은 이동 시간이 괜찮아요.'
+    return ' '.join(notes[:3]) + f' 시간을 옮기려면 ‘{later[0]} 30분 늦춰줘’처럼 말해 주세요.'

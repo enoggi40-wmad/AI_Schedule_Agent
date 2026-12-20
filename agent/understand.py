@@ -206,6 +206,9 @@ def _checked(p, text):
     p['time'] = _valid_time(p.get('time')) if _SAYS_TIME.search(text) else ''
     if len(_CLOCK.findall(text)) == 1 and evidence['time_value']:
         p['time'] = evidence['time_value']  # one clock time in the sentence: the parser is exact
+    if (evidence['ambiguous_hour'] and p['time'] and 1 <= int(p['time'][:2]) <= 6
+            and not re.search(r'오전|새벽|아침', text)):
+        p['time'] = f"{int(p['time'][:2]) + 12:02d}{p['time'][2:]}"  # 12-18: '내일 3시 면담' is 15:00, as elsewhere
     length = _SAYS_LENGTH.search(text)
     p['minutes'] = _number(p.get('minutes'), 5, 1440) if length else None
     p['add_minutes'] = _number(p.get('add_minutes'), -1440, 1440) if length else None
@@ -294,7 +297,8 @@ def _day_shift(text):
 
 def clean_title(title):
     """'발표 자료 만들어야 해' -> '발표 자료'."""
-    return re.sub(r'\s+', ' ', _TITLE_END.sub('', str(title or '').strip())).strip(' .,!?~')[:100]
+    from agent.casual import tidy_title
+    return tidy_title(re.sub(r'\s+', ' ', _TITLE_END.sub('', str(title or '').strip())).strip(' .,!?~'))[:100]
 
 
 def guess_title(text):

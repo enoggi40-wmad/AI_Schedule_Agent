@@ -207,7 +207,15 @@ def render_quest(edit_fields, details_html):
     st.markdown(_STYLE, unsafe_allow_html=True)
     left = sum(todo['progress'] != '완료' for todo in todos)
     st.title('할 일')
-    st.caption(f'남은 할 일 {left}개')
+    if not todos:
+        # 12-18: nothing yet: how to start, and what the map is for.
+        from first_screen import start_block
+        start_block('quest', '할 일이 생기면 여기에 급한 일 3개와 장소 지도가 보여요. 집, 학교 같은 장소를 먼저 '
+                             '지도에 놓아 두면, “학교에서 스터디”처럼 말할 때 그 장소에 들어가요.')
+        st.button('장소 추가', key='start_place', icon=':material/add_location_alt:', use_container_width=True,
+                  on_click=lambda: state.__setitem__('_quest_open_add', state.get('_quest_open_add', 0) + 1))
+    else:
+        st.caption(f'남은 할 일 {left}개')
     _urgent_cards(urgent(todos, nexts, now))
     flash = state.pop('_quest_flash', None)
     if flash:
@@ -247,7 +255,7 @@ def render_quest(edit_fields, details_html):
     if select:
         state['_quest_select_n'] = state.get('_quest_select_n', 0) + 1
         select = {'name': select, 'n': state['_quest_select_n']}
-    _map(data=data, select=select, key='quest_map', default=None)
+    _map(data=data, select=select, open_add=state.get('_quest_open_add', 0), key='quest_map', default=None)
     with st.expander('전체 목록 · 검색 · 표', expanded=bool(state.pop('_quest_list_open', False))):
         from todo_list_ui import render_todo_list
         render_todo_list(edit_fields, details_html, heading=False)

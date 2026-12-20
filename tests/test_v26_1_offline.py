@@ -81,10 +81,21 @@ remaining=a.db.execute('SELECT todo_id FROM work_sessions').fetchall()
 check(len(remaining)==1 and remaining[0]['todo_id']==row['id'],'excluded session remains')
 
 # DB snapshot tamper prevents stale approval
+# 12-18: '그거' now means the schedule the user was last shown, read by the app itself (not an ID the model
+# picked during its own tool rounds), so the user first sees tomorrow's list; neither turn needs the model.
+model_calls=[]
+def no_model(messages):
+    model_calls.append(messages)
+    return {'role':'assistant','content':'모르겠어요.'}
 ctx6=a.AgentContextV26()
-r=turn('유산소 일정을 한 시간 늦춰줘',ctx6,fake_tool('get_sessions_by_range',{'start_date':tomorrow,'end_date':tomorrow}))
-r=turn('그거 한 시간 늦춰줘',ctx6,fake_tool('reschedule_session',{'session_id':ses['id'],'offset_minutes':60}))
-check(r['status']=='awaiting_user_approval','reschedule stages from verified session')
+r=turn('내일 일정 보여줘',ctx6,no_model)
+check(r['status']=='answered' and '유산소' in r['message'] and '18:00' in r['message'],'shows the one session tomorrow')
+r=turn('그거 한 시간 늦춰줘',ctx6,no_model)
+check(r['status']=='awaiting_user_approval' and ctx6.pending['args']['session_id']==ses['id']
+      and (ctx6.pending['args']['date'],ctx6.pending['args']['time'])==(tomorrow,'19:00')
+      and ctx6.pending['args']['minutes']==60 and not model_calls,'reschedule stages from verified session')
+check(a.db.execute('SELECT start_time,minutes FROM work_sessions WHERE id=?',(ses['id'],)).fetchone()[:]==('18:00',60),
+      'move awaits approval')
 a.db.execute('UPDATE work_sessions SET minutes=70 WHERE id=?',(ses['id'],))
 a.db.commit()
 r=turn('응',ctx6)
@@ -97,6 +108,13 @@ a.db.commit()
 turn('내일 일정 조회',ctx7,fake_tool('get_sessions_by_range',{'start_date':tomorrow,'end_date':tomorrow}))
 r=turn('그거 옮겨줘',ctx7,fake_tool('reschedule_session',{'session_id':ses['id'],'offset_minutes':30}))
 check(ctx7.pending is None,'ambiguous multi-session move rejected')
+ctx7b=a.AgentContextV26()
+before=a.db.execute('SELECT id,work_date,start_time,minutes FROM work_sessions ORDER BY id').fetchall()
+turn('내일 일정 보여줘',ctx7b,no_model)
+r=turn('그거 30분 늦춰줘',ctx7b,no_model)
+check(r['status']=='needs_information' and ctx7b.pending is None
+      and a.db.execute('SELECT id,work_date,start_time,minutes FROM work_sessions ORDER BY id').fetchall()==before,
+      'two shown sessions: asks which one instead of moving')
 
 # Ambiguous time must ask AM/PM rather than silently assuming 06:00.
 ctx8=a.AgentContextV26()

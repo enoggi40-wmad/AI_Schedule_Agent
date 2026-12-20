@@ -19,6 +19,7 @@ from database.connection import DB_LOCK, db, korea_now
 from services.calendar import format_session_interval
 from services.todo_details import display_titles
 from services.legacy import session_rows
+from first_screen import has_todos, start_block
 
 
 def _clear_detail():
@@ -346,6 +347,8 @@ def render_calendar(render_card, render_fields):
     if state['cal_scope'] != '날짜별':
         _whole_list(render_card, render_fields)
         return
+    if not has_todos():  # 12-18: nothing yet: one way to start, above an empty month
+        start_block('calendar', '일정을 말하면 그날 칸에 색 동그라미가 생겨요. 날짜를 누르면 그날 일정이 오른쪽에서 나와요.')
     if not state.get('_cal_panel'):
         # The day panel stays closed until a date is tapped.
         st.markdown('<style>.st-key-cal_panel{display:none}</style>', unsafe_allow_html=True)

@@ -11,5 +11,6 @@ if errorlevel 1 echo [WARN] git pull failed. Starting with the current code.
 "%PY%" set_password.py --if-missing
 if errorlevel 1 (echo [ERROR] Password was not set.& pause& exit /b 1)
 "%PY%" server_prereqs.py
-"%PY%" -m streamlit run app.py --server.address 127.0.0.1 --server.port 8506 --server.headless true
+rem Starts the app and starts it again if it stops; the log is data\logs\server.log (this computer only).
+"%PY%" server_supervisor.py
 if errorlevel 1 pause

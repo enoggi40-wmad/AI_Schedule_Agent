@@ -64,8 +64,8 @@ class AgentContextV26:
         return (self.delete_target_draft or {}).get('date')
 
 
-DETAIL_OFFER = ('세부 할 일이나 노트도 추가할까? 세부 할 일은 쉼표나 줄바꿈으로 구분해서 적고(예: 기획, 개발, 테스트) '
-                '노트는 "노트: 내용"처럼 적어줘. 필요 없으면 "아니"라고 해줘.')
+# 12-18: shorter (the reply after an add is two lines and the buttons).
+DETAIL_OFFER = '세부 할 일이나 노트도 적을까요? 예: ‘기획, 개발’ 또는 ‘노트: 내용’. 필요 없으면 ‘아니’라고 해 주세요.'
 
 
 def creation_detail_lines(args):
@@ -163,6 +163,15 @@ def _change_summary(action, args, rows=None):
         effect = ('완료 처리 · 향후 수행 회차는 Quest Log에서 제외'
                   if action == 'complete_todo' else '취소 처리 · TODO와 수행 기록은 보존')
         return f"TODO {todo['id']}번 '{todo['title']}' {effect}"
+    if action == 'reschedule_plan' and any(e.get('date') for e in args['edits']):
+        lines = []  # 12-18: moves to another day ('오늘 거 다 내일로 미뤄줘')
+        for edit in args['edits']:
+            s = _session(edit['session_id'])
+            end = (datetime.fromisoformat(f"{edit.get('date') or s['work_date']}T{edit['time']}")
+                   + timedelta(minutes=int(s['minutes']))).strftime('%H:%M')
+            lines.append(f"‘{s['title']}’ {_day_word(s['work_date'])} {s['start_time']} → "
+                         f"{_day_word(edit.get('date') or s['work_date'])} {edit['time']}–{end}")
+        return '\n'.join(lines)
     if action == 'reschedule_plan':
         names = {}
         for edit in args['edits']:
@@ -474,11 +483,29 @@ def _validate_reschedule_plan(edits):
         if s['fixed'] or str(s['todo_fixed']) in ('1', 'True'):
             raise AgentError(f"'{s['title']}' 고정 일정은 변경할 수 없어.")
         new_time = _time(e['time'])
-        ok, reason = session_valid(s['work_date'], new_time, s['minutes'], s['deadline'], s['deadline_time'])
+        new_date = _date(e['date']) if e.get('date') else s['work_date']
+        ok, reason = session_valid(new_date, new_time, s['minutes'], s['deadline'], s['deadline_time'])
         if not ok:
-            raise AgentError(f"{s['work_date']} {s['title']}: {reason}")
-        by_id[sid] = {'row': s, 'time': new_time}
+            raise AgentError(f"{new_date} {s['title']}: {reason}")
+        by_id[sid] = {'row': s, 'time': new_time, 'date': new_date}
 
+    if any(v['date'] != v['row']['work_date'] for v in by_id.values()):
+        # 12-18: sessions that change day are checked against the other sessions and against each other.
+        spans = {}
+        for sid, edit in by_id.items():
+            start = datetime.fromisoformat(f"{edit['date']}T{edit['time']}")
+            spans[sid] = (start, start + timedelta(minutes=int(edit['row']['minutes'])))
+            conflict, reason = session_collision(edit['date'], edit['time'], edit['row']['minutes'],
+                                                 edit['row']['location'], edit['row']['todo_id'],
+                                                 exclude_session_id=sid, exclude_session_ids=tuple(by_id),
+                                                 travel=False)
+            if conflict:
+                raise AgentError(f"‘{edit['row']['title']}’이(가) ‘{conflict['title']}’ 일정과 겹쳐요.")
+        for a in spans:
+            for b in spans:
+                if a < b and spans[a][0] < spans[b][1] and spans[b][0] < spans[a][1]:
+                    raise AgentError('옮길 일정끼리 시간이 겹쳐요.')
+        return by_id
     planned_times = {sid: edit['time'] for sid, edit in by_id.items()}
     for sid, edit in by_id.items():
         row = edit['row']
@@ -494,7 +521,8 @@ def _stage_reschedule_plan(a, ctx):
     edits = a['edits']
     checked = _validate_reschedule_plan(edits)
     snapshots = {sid: _snapshot(v['row']) for sid, v in checked.items()}
-    return _stage('reschedule_plan', {'edits': [{'session_id': sid, 'time': v['time']}
+    return _stage('reschedule_plan', {'edits': [{'session_id': sid, 'time': v['time'],
+                                                **({'date': v['date']} if v['date'] != v['row']['work_date'] else {})}
                                                for sid, v in checked.items()]},
                   ctx, snapshots=snapshots)
 
@@ -624,6 +652,29 @@ def _audit_unchanged_registration(ctx):
                filled_fields=sorted(key for key, value in ctx.draft['fields'].items() if value))
 
 
+PLACE_ANSWER = re.compile(
+    r'^(?:(?:장소|위치)(?:는|은)?\s*(?P<place>[^?？]{1,30}?)|(?P<at>[가-힣A-Za-z0-9 ]{1,20}?)에서)'
+    r'\s*(?:이야|야|예요|이에요|입니다|해|해요|할\s*거야|할게|(?:으로|로)\s*해\s*(?:줘|주세요)|(?:으로|로))?[.!]?$')
+
+
+def place_answer(raw):
+    """12-18: '장소는 학교 연구실', '카페에서' → the place, or None."""
+    match = PLACE_ANSWER.match(raw.strip())
+    if not match:
+        return None
+    place = (match['place'] or match['at'] or '').strip()
+    if not place or re.search(r'\d|오늘|내일|모레|일정|시간', place):
+        return None
+    return place
+
+
+def _with_note(result, note):
+    for key in ('question', 'message'):
+        if result and result.get(key):
+            return {**result, key: note + ' ' + result[key]}
+    return result
+
+
 def _resume_draft(raw, ctx):
     """짧은 후속 답변은 Ollama를 거치지 않고 기존 슬롯에 정확히 결합."""
     if not ctx.draft or ctx.draft['intent'] != 'create_todo':
@@ -659,9 +710,28 @@ def _resume_draft(raw, ctx):
     if re.search(r'시간\s*없이|시간\s*미정|할\s*일\s*로만|TODO\s*로만',raw,re.I):
         ctx.draft={'intent':'create_todo','fields':fields}
         return _stage_create(fields,ctx)
+    place = place_answer(raw)
+    if place:  # 12-18: '장소는 학교 연구실' while a question is open: keep it and ask the same question again
+        fields['location'] = place
+        ctx.draft = {'intent': 'create_todo', 'fields': fields}
+        code = ord(place[-1]) - 0xAC00
+        ro = '으로' if 0 <= code < 11172 and code % 28 not in (0, 8) else '로'
+        return _with_note(_stage_create(fields, ctx), f'장소는 {place}{ro} 할게요.')
+    old_time = fields.get('time')
+    if evidence['ambiguous_hour'] and old_time and not evidence['time_value']:
+        # 12-18: '아니 10시' for a 09:00 draft: the same half of the day as before, and say it changed
+        hour = int(evidence['ambiguous_hour']) % 12 + (12 if int(old_time[:2]) >= 12 else 0)
+        minute = 30 if re.search(r'\d\s*시\s*반', raw) else 0
+        fields['time'] = f'{hour:02d}:{minute:02d}'
+        fields.pop('ambiguous_hour', None)
+        ctx.draft = {'intent': 'create_todo', 'fields': fields}
+        return _with_note(_stage_create(fields, ctx), f"시작을 {fields['time']}로 바꿨어요.")
     if evidence['date_value'] or evidence['time_value'] or evidence['minutes_value'] or evidence['ambiguous_hour']:
         ctx.draft={'intent':'create_todo','fields':fields}
-        return _stage_create(fields,ctx)
+        result = _stage_create(fields,ctx)
+        if evidence['time_value'] and old_time and evidence['time_value'] != old_time:
+            result = _with_note(result, f"시작을 {evidence['time_value']}로 바꿨어요.")
+        return result
     # 일반 답변(예: 장소 변경)은 모델에게 맡기되 draft는 유지
     return None
 
@@ -767,6 +837,8 @@ def _domain_in_text(raw):
 def _registration_domain(title, fallback):
     if re.search(r'수업|강의|과제|시험\s*(?:공부|준비)|(?:중간|기말)\s*고사|공부|스터디|복습|예습|학습|자격증', title):
         return 'Class Study'
+    if re.search(r'면접|취업|자소서|이력서|인턴|출근|알바|면담|진로|포트폴리오', title):
+        return 'Careers'  # 12-18: '교수님 면담' is 진로·일 even when the model guessed 생활
     if fallback:
         return fallback
     if re.search(r'면접|취업|자소서|이력서|인턴|회사|출근|업무|알바', title):
@@ -797,6 +869,13 @@ def _stage_create(a, ctx, *, previous_move=None):
         fields['ambiguous_hour'] = evidence['ambiguous_hour']
     if evidence['minutes_value'] is not None:
         fields['minutes'] = evidence['minutes_value']
+    from agent.understand import time_span
+    span = time_span(raw)
+    if span:
+        # 12-18: '내일 오후 1시부터 9시까지 공부 추가해줘': the range gives the start and the length
+        fields['time'], fields['minutes'] = span
+        fields.pop('ambiguous_hour', None)
+        evidence = {**evidence, 'invalid_time': None}
     if evidence['invalid_time']:
         if old_fields.get('time'):
             fields['time'] = old_fields['time']
@@ -820,7 +899,11 @@ def _stage_create(a, ctx, *, previous_move=None):
     title = _schedule_title(raw, str(fields.get('title') or '').strip())
     if title and _not_a_registration_title(title):
         title = old_fields.get('title') or ''
-    fields['title'] = title
+    from agent.casual import tidy_title
+    if span and title:  # '9시까지 공부' left over from the range
+        title = re.sub(r'^(?:(?:오전|오후|저녁|밤|아침|새벽)\s*)?\d{1,2}(?::\d{2}|\s*시(?:\s*반|\s*\d{1,2}\s*분)?)\s*까지\s*', '', title).strip()
+        title = re.sub(r'^(?:반|\d{1,2}\s*분)\s*까지\s*', '', title).strip()
+    fields['title'] = title = tidy_title(title)
     domain_source = re.sub(r'"[^"]*"|“[^”]*”|\'[^\']*\'|‘[^’]*’', ' ', raw)
     named_domain = _domain_in_text(domain_source)
     explicitly_named = named_domain and (
@@ -927,10 +1010,28 @@ def pick_suggested(ctx, slot):
     return _stage_create(fields, ctx)
 
 
-def stage_single_creation(args, ctx, *, move=None, previous_move=None, keep=None):
-    """keep: the overlapping session the user chose to keep as it is ([겹쳐도 그대로 저장])."""
+def stage_single_creation(args, ctx, *, move=None, previous_move=None, keep=None, split=None):
+    """keep: the overlapping session the user chose to keep as it is ([겹쳐도 그대로 저장]).
+    split (12-18): the session the new one goes inside ([사이에 끼워 넣기]); it is cut in two around it."""
     if keep:
         args = args | {'allow_overlap': True}
+    if split:
+        from agent.creation_conflict import can_split, split_parts
+        if dict(_session(split['id'])) != split or not can_split(args, split):
+            raise AgentError('기존 일정이 바뀌었거나 사이에 넣을 수 없어요. 다시 말해 주세요.')
+        ctx.draft = None
+        ctx.draft_question = ''
+        (a_start, a_min), (b_start, b_min) = split_parts(args, split)
+        end = lambda s, m: (datetime.fromisoformat(f"{split['work_date']}T{s}") + timedelta(minutes=m)).strftime('%H:%M')  # noqa: E731
+        hours = lambda m: f'{m // 60}시간 {m % 60}분' if m % 60 and m // 60 else f'{m // 60}시간' if m >= 60 else f'{m}분'  # noqa: E731
+        left = a_min + b_min
+        summary = (f"‘{split['title']}’{_object_particle(split['title'])} {a_start}–{end(a_start, a_min)}, "
+                   f"{b_start}–{end(b_start, b_min)}로 나누고 그 사이에 넣을까요? "
+                   f"‘{split['title']}’{'은' if _object_particle(split['title']) == '을' else '는'} "
+                   f"{hours(left)}으로 줄어요.\n\n" + _change_summary('create_todo', args))
+        result = _stage('create_todo', args, ctx, summary=summary)
+        ctx.pending['conflict_split'] = split
+        return result
     if not move and not keep:
         row, reason = creation_collision(args)
         if row and previous_move and previous_move['original']['id'] == row['id']:
@@ -1199,8 +1300,9 @@ def _apply_pending(ctx, p):
         elif action=='reschedule_plan':
             checked = _validate_reschedule_plan(a['edits'])
             for sid, v in checked.items():
-                db.execute('UPDATE work_sessions SET start_time=? WHERE id=?', (v['time'], sid))
-            result = f"수행 회차 {len(checked)}개의 시간을 함께 변경했어."
+                db.execute('UPDATE work_sessions SET work_date=?, start_time=? WHERE id=?', (v['date'], v['time'], sid))
+            result = (f"일정 {len(checked)}개를 옮겼어요." if any(e.get('date') for e in a['edits'])
+                      else f"수행 회차 {len(checked)}개의 시간을 함께 변경했어.")
         elif action=='reschedule_todo_sessions':
             ids = a['session_ids']
             if not ids or len(ids) > MAX_BULK_DELETE:
@@ -1263,6 +1365,15 @@ def _apply_pending(ctx, p):
                     f"{_every(a)} {a['time']}에 총 {len(days)}번 등록했어요. 캘린더 탭에서 확인할 수 있어요.")
         elif action=='create_todo':
             move = p.get('conflict_move')
+            split = p.get('conflict_split')
+            if split:
+                from agent.creation_conflict import can_split, split_parts
+                if dict(_session(split['id'])) != split or not can_split(a, split):
+                    raise AgentError('기존 일정이 바뀌어서 사이에 넣지 못했어요.')
+                (_a_start, a_min), (b_start, b_min) = split_parts(a, split)
+                db.execute('UPDATE work_sessions SET minutes=? WHERE id=?', (a_min, split['id']))
+                db.execute('INSERT INTO work_sessions(todo_id,work_date,start_time,minutes,location,fixed) VALUES(?,?,?,?,?,?)',
+                           (split['todo_id'], split['work_date'], b_start, b_min, split['location'] or '', 0))
             if move:
                 original = move['original']
                 validate_move(a, original, move['time'])
@@ -1285,6 +1396,8 @@ def _apply_pending(ctx, p):
                 result += f" {a['date']} {a['time']}부터 {a['minutes']}분이야."
             if move:
                 result += f" ‘{original['title']}’의 {original['work_date']} 회차만 {move['time']}로 옮겼어."
+            if split:
+                result += f" ‘{split['title']}’{_object_particle(split['title'])} 둘로 나눠 그 사이에 넣었어요."
         elif action in ('update_todo', 'update_todo_details'):
             row = _todo(a['todo_id'], active=action == 'update_todo')
             if row['canceled']:
@@ -1344,8 +1457,8 @@ def _apply_pending(ctx, p):
                 raise AgentError('변경 후 검증 실패')
         elif action == 'reschedule_plan':
             for e in a['edits']:
-                check = db.execute('SELECT start_time FROM work_sessions WHERE id=?', (e['session_id'],)).fetchone()
-                if not check or check['start_time'] != e['time']:
+                check = db.execute('SELECT work_date,start_time FROM work_sessions WHERE id=?', (e['session_id'],)).fetchone()
+                if not check or check['start_time'] != e['time'] or (e.get('date') and check['work_date'] != e['date']):
                     raise AgentError('복합 일정 수정 후 검증 실패')
         elif action == 'reschedule_todo_sessions':
             placeholders = ','.join('?' for _ in a['session_ids'])
