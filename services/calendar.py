@@ -5,7 +5,7 @@ import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 from config import DATA_DIR
-from database.connection import db, korea_now
+from database.connection import API_MODE, db, korea_now
 
 
 def quest_todos_with_dates():
@@ -174,6 +174,8 @@ el('search').addEventListener('input',e=>{todoFilter=null;term=e.target.value.tr
 
 def agent_open_calendar(day=None, todo_id=None, search=''):
     """브라우저에서 열 수 있는 캘린더 파일을 생성하고 경로를 안내한다."""
+    if API_MODE:
+        return False  # the file is one shared path and the browser is the server's, not the user's
     events = agent_calendar_rows()
     # 일정이 모두 삭제되어도 빈 캘린더를 열 수 있어야 한다.
     if day:

@@ -1,0 +1,6 @@
+# 베타 API (api/)용. Streamlit 앱의 가상환경과 섞지 않고 .venv-api에 설치한다.
+fastapi==0.168.4
+uvicorn==0.58.0
+python-multipart==0.0.37
+# 테스트용
+httpx==0.29.0

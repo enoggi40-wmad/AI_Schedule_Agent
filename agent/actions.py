@@ -7,7 +7,8 @@ from pathlib import Path
 from datetime import datetime, date, timedelta, time
 from dataclasses import dataclass, field
 from config import LOG_DIR
-from database.connection import db, DB_LOCK, DOMAINS, STATES, korea_now
+from database import device_scope
+from database.connection import API_MODE, db, DB_LOCK, DOMAINS, STATES, korea_now
 from services.legacy import (TRAVEL_SHORT, dateparse, session_collision, session_rows, session_valid, timeparse,
                              travel_sentence)
 from services.calendar import format_session_interval
@@ -746,12 +747,19 @@ def _resume_draft(raw, ctx):
 
 
 def _audit(kind, **data):
-    if os.environ.get('TODO_AGENT_DEBUG','1') == '0':
+    log_dir = LOG_DIR
+    if API_MODE:
+        # Beta: off unless asked for, in the device's own folder, and never what the user wrote.
+        if os.environ.get('TODO_AGENT_DEBUG') != '1':
+            return
+        log_dir = device_scope.current().folder / 'logs'
+        data = {key: data[key] for key in ('intent', 'correction', 'action', 'changed') if key in data}
+    elif os.environ.get('TODO_AGENT_DEBUG','1') == '0':
         return
     entry={'timestamp':korea_now().isoformat(),'event':kind, **data}
     try:
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_DIR / 'agent_debug_v27.jsonl','a',encoding='utf-8') as f:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with open(log_dir / 'agent_debug_v27.jsonl','a',encoding='utf-8') as f:
             f.write(json.dumps(entry,ensure_ascii=False,default=str)+'\n')
     except OSError:
         pass

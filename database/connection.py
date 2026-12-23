@@ -8,6 +8,12 @@ import sqlite3
 import threading
 from datetime import datetime, timezone, timedelta
 from config import MODEL, OLLAMA_URL, DB_PATH, DATA_DIR
+from database import device_scope
+
+# Beta 1단계: the web API (api/) serves many devices, each with its own DB file. There, db and DB_LOCK mean
+# "the device of this request", no DB is opened on import, and using them without a device is an error.
+API_MODE = os.environ.get('TODO_AGENT_API') == '1'
+
 
 def _clock_offset():
     """12-18: TODO_AGENT_NOW='2026-12-16T10:00' starts the clock there (measure runs on a test DB only)."""
@@ -25,17 +31,21 @@ def korea_now():
     # Windows에서도 tzdata 설치 없이 한국 표준시 사용
     return datetime.now(timezone(timedelta(hours=9))) + _OFFSET
 
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-DB_LOCK = threading.RLock()
+if not API_MODE:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+DB_LOCK = device_scope.ScopedLock() if API_MODE else threading.RLock()
 # The installed app must never rewrite user schedules just by importing this module.
 # Keep bootstrapping for new installations and isolated test databases.
-_existing_app_db = DB_PATH.absolute() == (DATA_DIR / 'todo.db').absolute() and DB_PATH.is_file()
-if _existing_app_db:
+_existing_app_db = not API_MODE and DB_PATH.absolute() == (DATA_DIR / 'todo.db').absolute() and DB_PATH.is_file()
+if API_MODE:
+    db = device_scope.ScopedDB()
+elif _existing_app_db:
     db = sqlite3.connect(DB_PATH.absolute().as_uri() + '?mode=rw', uri=True, check_same_thread=False)
 else:
     db = sqlite3.connect(DB_PATH, check_same_thread=False)
-db.row_factory = sqlite3.Row
-db.execute('PRAGMA foreign_keys=ON')
+if not API_MODE:
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
 
 
 def _initialize_schema():
@@ -106,7 +116,7 @@ def _initialize_schema():
     db.commit()
 
 
-if not _existing_app_db:
+if not _existing_app_db and not API_MODE:  # api/devices.py makes each new device its tables
     _initialize_schema()
 
 

@@ -8,6 +8,7 @@ data/todo_calendar.html
 *.pyc
 __pycache__/
 .venv/
+.venv-api/
 
 # API keys and secrets
 .env
