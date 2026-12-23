@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta
 from database.connection import MODEL, OLLAMA_URL, db, korea_now
 from services.legacy import session_collision, session_valid
 from agent.readers import AgentError, _session, _session_query, _todo
-from agent.actions import (_clean_todo_changes, _need_info, _registration_domain, _stage, _stage_reschedule_plan,
+from agent.actions import (_BARE_REQUEST, _clean_todo_changes, _need_info, _registration_domain, _stage, _stage_reschedule_plan,
                            _stage_scoped_sessions, _stage_session_fields, _stage_simple_todo, _stage_todo_edit,
                            _user_evidence, stage_single_creation, suggest_for_draft)
 from agent.turn_state import clear_work
@@ -224,6 +224,8 @@ def _checked(p, text):
         elif not re.search(r'일찍|늦게', text):
             p['minutes'], p['add_minutes'] = evidence['minutes_value'], None
     span = time_span(text)
+    if span and p['kind'] == 'resize':
+        p['kind'] = 'move'  # 12-20: '9시부터 12시야' gives both ends, so the length is not asked again
     if span and p['kind'] in ('create', 'move'):
         # '오후 3시 ~ 5시반', '3시부터 5시 반까지', '15:00-17:30': the start and the length both come from the code.
         p['time'], p['minutes'] = span
@@ -253,6 +255,43 @@ def _clock_reading(part):
     if evidence['ambiguous_hour']:
         return (evidence['ambiguous_hour'] % 12) * 60 + int(_minute(part)), False
     return None, False
+
+
+_FIX_TAIL = (r'(?:짜리)?\s*(?:이야|야|이에요|예요|에요|이요|요|임|으로|로)?\s*(?:(?:바꿔|변경해|수정해|해|늘려|줄여)\s*(?:줘|주세요)?|'
+             r'할게|할\s*거야|할거야|하자|할래)?\s*[.!]*')
+_FIX_HEAD = r'(?:아니(?:야|요)?\s*[,，]?\s*)?(?:(?:그거|시간은?)\s*)?(?:(?:오늘|내일|모레|글피)\s*)?'
+_FIX_SPAN = re.compile(_FIX_HEAD + _SPAN.pattern + _FIX_TAIL)
+_FIX_END = re.compile(_FIX_HEAD + r'(' + _CLOCK.pattern + r')\s*까지' + _FIX_TAIL)
+_FIX_LENGTH = re.compile(_FIX_HEAD + r'(?:\d+\s*시간(?:\s*(?:\d+\s*분|반))?|\d+\s*분|(?:한|두|세|네|다섯)\s*시간(?:\s*반)?)' + _FIX_TAIL)
+
+
+def time_fix(text, row):
+    """12-20: '내일 9시부터 12시야', '12시까지야', '3시간짜리야' right after a schedule was saved.
+
+    The new date, start and length of that schedule, or None when the sentence says anything else."""
+    evidence = _user_evidence(text)
+    start = int(row['start_time'][:2]) * 60 + int(row['start_time'][3:])
+    said_half = re.search(r'오전|오후|아침|저녁|밤|낮|새벽|정오|자정', text)
+    new = {'date': evidence['date_value'] or row['work_date'], 'time': row['start_time'], 'minutes': row['minutes']}
+    if _FIX_SPAN.fullmatch(text):
+        span = time_span(text)
+        if not span:
+            return None
+        new['time'], new['minutes'] = span
+        if not said_half and (int(span[0][:2]) * 60 + int(span[0][3:])) % 720 == start % 720:
+            new['time'] = row['start_time']  # the same hour as now: the same half of the day
+    elif match := _FIX_END.fullmatch(text):
+        end, sure = _clock_reading(match[1])
+        if end is None:
+            return None
+        while end <= start and end < 1440:
+            end += 1440 if sure else 720
+        new['minutes'] = end - start
+    elif _FIX_LENGTH.fullmatch(text) and evidence['minutes_value']:
+        new['minutes'] = evidence['minutes_value']
+    else:
+        return None
+    return new if 5 <= new['minutes'] <= 1440 else None
 
 
 def time_span(text):
@@ -480,7 +519,7 @@ def _said(title, text):
 def _create(ctx, p, text):
     if not _said(p['title'], text):
         p['title'] = guess_title(text)
-    if _GENERIC_TITLE.fullmatch(p['title']):
+    if _GENERIC_TITLE.fullmatch(p['title']) or _BARE_REQUEST.fullmatch(text):
         p['title'] = ''
     if _REPEAT.search(text):
         return None
@@ -577,7 +616,7 @@ def domain_value(text, *, answer=False):
         if name.casefold() in folded:
             return name
     for name, words in _DOMAIN_WORDS:
-        if answer and re.fullmatch(rf'\s*(?:{words})', _ANSWER_END.sub('', text)):
+        if answer and any(re.fullmatch(rf'\s*(?:{words})\s*[.!]?\s*', said) for said in (text, _ANSWER_END.sub('', text))):
             return name
         if re.search(rf'(?:^|\s|분류(?:를|을|은|는|도)?)\s*(?:{words})\s*(?:으로|로)(?=\s|$|바|변|해|수)', text):
             return name

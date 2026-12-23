@@ -61,3 +61,12 @@ def travel_note(origin, destination, need, gap, title):
     """'헬스장에서 학교까지 30분 걸리는데 ‘스터디’까지 사이가 10분뿐이에요.'"""
     room = f'사이가 {gap}분뿐이에요' if gap > 0 else '사이 시간이 없어요'
     return f'{origin}에서 {destination}까지 {need}분 걸리는데 ‘{title}’까지 {room}.'
+
+
+def travel_notes(sessions, place_of, titles):
+    """{todo_id: [note, ...]}: the lines to show right above the later card (일정 screen and calendar day)."""
+    notes = {}
+    for _first, second, origin, destination, need, gap in travel_gaps(sessions, place_of):
+        notes.setdefault(second['todo_id'], []).append(
+            travel_note(origin, destination, need, gap, titles[second['todo_id']]))
+    return notes

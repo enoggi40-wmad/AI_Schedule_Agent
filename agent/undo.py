@@ -142,7 +142,17 @@ def undone_text(rec):
         return '되돌렸어요. 바꾸기 전으로 돌아갔어요.'
     if rec.get('kind') == 'added':
         return f'되돌렸어요. ‘{title}’ 추가를 취소했어요.'
-    return f'되돌렸어요. ‘{title}’{_particle(title)} 바꾸기 전으로 돌아갔어요.'
+    text = f'되돌렸어요. ‘{title}’{_particle(title)} 바꾸기 전으로 돌아갔어요.'
+    moved = [old for old, new in rec.get('changes', {}).get('work_sessions', {}).get('changed', {}).values()
+             if any(old[k] != new[k] for k in ('work_date', 'start_time', 'minutes'))]
+    return text + f' 지금 시간: {when(moved[0])}' if len(moved) == 1 else text
+
+
+def when(row):
+    """'내일 09:00–12:00' for a session row."""
+    from agent.understand import when_label
+    from services.calendar import format_session_interval
+    return f"{when_label(row['work_date'])} {format_session_interval(row).replace('~', '–')}"
 
 
 def _particle(word):

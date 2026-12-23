@@ -22,7 +22,7 @@ from services.todo_details import checklist, display_titles, progress_label
 from services.plain_text import domain_label, plain
 from agent.navigation import read_day, screen_title, with_ro
 from services.priorities import empty_message, top_three
-from services.overlaps import _span as overlap_span, overlap_pairs, overlap_text, travel_gaps, travel_note
+from services.overlaps import _span as overlap_span, overlap_pairs, overlap_text, travel_notes
 from services import priority_reasons
 from first_screen import FIRST_EXAMPLES, has_todos, start_block
 from agent.readers import YES_WORDS
@@ -1027,12 +1027,9 @@ def today_view():
     # UI 8단계: less time between two places than the saved travel time: a soft line between the two cards
     # (12-16: right above the later card, not under it).
     with agent.DB_LOCK:
-        gaps = travel_gaps([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'],
-                           lambda s: s.get('location') or todos[s['todo_id']]['location'] or '')
-    short = {}
-    for _first, second, origin, destination, need, gap in gaps:
-        short.setdefault(second['todo_id'], []).append(
-            travel_note(origin, destination, need, gap, todos[second['todo_id']]['title']))
+        short = travel_notes([s for tid in remaining for s in sessions_by_todo[tid] if s.get('quest_type') != '완료'],
+                             lambda s: s.get('location') or todos[s['todo_id']]['location'] or '',
+                             {tid: todo['title'] for tid, todo in todos.items()})
     if remaining:
         line_drawn = not today
         for tid in remaining:

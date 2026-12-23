@@ -135,7 +135,14 @@ class TravelTime(unittest.TestCase):
                          [(11, 12, '헬스장', '학교', 30, 15)])
         db.execute("UPDATE work_sessions SET start_time='07:00' WHERE id=11")
 
+    def test_calendar_day_note_between_the_two_cards(self):
+        # 12-20: the calendar's day panel shows the same line as the 일정 screen.
+        self.check_note_between_cards('calendar')
+
     def test_day_screen_note_between_the_two_cards(self):
+        self.check_note_between_cards('day')
+
+    def check_note_between_cards(self, screen):
         # 12-16: the warning sits between the two schedules it is about, not under the later one.
         from streamlit.testing.v1 import AppTest
         db.execute("UPDATE work_sessions SET start_time='12:15' WHERE id=11")
@@ -144,6 +151,11 @@ class TravelTime(unittest.TestCase):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=60)
         app.session_state['quest_date'] = DAY
         app.run()
+        if screen == 'calendar':
+            app.sidebar.radio[0].set_value('🗓️ 캘린더').run()
+            app.session_state['_cal_day'] = DAY
+            app.session_state['_cal_panel'] = True
+            app.run()
         self.assertFalse(app.exception)
 
         def walk(node):
@@ -161,6 +173,8 @@ class TravelTime(unittest.TestCase):
         self.assertIn('헬스장에서 학교까지 30분 걸리는데 ‘교수님 면담’까지 사이가 15분뿐이에요.', order[note])
         db.execute("UPDATE work_sessions SET start_time='07:00' WHERE id=11")
         db.commit()
+        app.run()
+        self.assertFalse([text for text in walk(app.main) if 'class="travel-gap"' in text])  # enough time: no line
 
 
 if __name__ == '__main__':

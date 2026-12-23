@@ -7,6 +7,7 @@ from agent.field_edit import FIELDS, parse_field_changes
 from agent.readers import AgentError, YES_WORDS
 from agent.turn_state import Intent, classify_turn
 from database.connection import DOMAINS
+from services.plain_text import DOMAIN_LABELS
 
 
 CREATE_FIELDS = {
@@ -22,8 +23,11 @@ FIELD_QUESTION = '어떤 항목을 정정할까?'
 
 def _domain(text):
     name = re.sub(r'(?:이야|야|이에요|예요|입니다|으로|로)$', '', text.strip(), flags=re.I).strip()
-    if name.casefold() in {'career', '커리어'}:
+    if name.casefold() in {'career', '커리어', '진로'}:
         return 'Careers'
+    korean = next((domain for domain, label in DOMAIN_LABELS.items() if label == name), None)
+    if korean:  # 12-20: the screen shows 공부·진로·일·생활·사람·관계
+        return korean
     return next((domain for domain in DOMAINS if domain.casefold() == name.casefold()), None)
 
 
@@ -84,6 +88,9 @@ def registration_edit_turn(text, ctx, reply, *, form_value=False):
                                    r'(?:\s*(?:바꿔|변경해|정정해)\s*(?:줘|주세요))?[.!]?', text)
         category = re.fullmatch(r'(?:분류|카테고리|영역)(?:를|을|는|은)?\s+(.+?)'
                                 r'(?:\s*(?:바꿔|변경해|정정해)\s*(?:줘|주세요))?[.!]?', text)
+        if not category:  # 12-20: '생활로 바꿔줘' names one of the four categories without the word 분류
+            category = re.fullmatch(r'(공부|진로·일|진로|생활|사람·관계)(?:으로|로)\s*(?:바꿔|변경해|정정해|해)\s*(?:줘|주세요)[.!]?', text)
+        chosen = category and (_domain(category[1]) or _domain(re.sub(r'(?:으로|로)$', '', category[1].strip())))
         if edit_request:
             field = None
         elif target and (editing or label != text):
@@ -92,8 +99,8 @@ def registration_edit_turn(text, ctx, reply, *, form_value=False):
             field = 'domain'
             if _domain(replacement[1]) == current['domain']:
                 value = _domain(replacement[2])
-        elif category and _domain(category[1]):
-            field, value = 'domain', _domain(category[1])
+        elif chosen:
+            field, value = 'domain', chosen
         elif not editing:
             return None
         elif text == '초안으로 돌아가기':

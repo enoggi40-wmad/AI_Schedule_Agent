@@ -641,8 +641,13 @@ def _need_info(ctx, intent, fields, question):
     return {'status':'needs_information','question':question,'draft':dict(fields)}
 
 
+# 12-20: '일정 추가할래', '일정 추가할 거예요' name no activity: ask for it instead of registering '일정 추가'
+_BARE_REQUEST = re.compile(r'\s*(?:새\s*|새로운\s*)?(?:일정|할\s*일)\s*(?:을|를|도|좀)?\s*(?:하나\s*)?(?:만\s*)?'
+                           r'(?:(?:추가|등록)(?:\s*(?:하|할|해)[가-힣\s]{0,8})?|(?:만들|넣|잡)(?:고|어|아|을|래|자|려)[가-힣\s]{0,8}|만들래)[.!?~\s]*')
+
+
 def _not_a_registration_title(raw):
-    return bool(re.fullmatch(r'\s*(?:일정\s*)?(?:등록|추가|저장|진행|해)(?:\s*해)?\s*(?:줘|주세요|해줘)?[.!?\s]*', raw)
+    return bool(_BARE_REQUEST.fullmatch(raw) or re.fullmatch(r'\s*(?:일정\s*)?(?:등록|추가|저장|진행|해)(?:\s*해)?\s*(?:줘|주세요|해줘)?[.!?\s]*', raw)
                 or re.fullmatch(r'(?:(?:TODO\s*|회차\s*)?ID\s*[:：#]?\s*\d+(?:번)?|\d+\s*번)[.!]?', raw, re.I)
                 or re.search(r'왜\s*자꾸|또\s*물어|이미\s*말했|답답해|짜증\s*(?:나|난)|화가\s*나|그만\s*물어', raw))
 
@@ -694,7 +699,7 @@ def _resume_draft(raw, ctx):
     if evidence['invalid_time']:
         return _stage_create(fields, ctx)
     if not fields.get('title') and not any(evidence[key] for key in ('date', 'time', 'minutes')):
-        title = raw.strip(' "\'“”‘’')
+        title = raw.strip(' "\'“”‘’').rstrip('.! ')
         if title:
             fields['title'] = title
             return _stage_create(fields, ctx)
@@ -733,6 +738,9 @@ def _resume_draft(raw, ctx):
         if evidence['time_value'] and old_time and evidence['time_value'] != old_time:
             result = _with_note(result, f"시작을 {evidence['time_value']}로 바꿨어요.")
         return result
+    if (ctx.draft_question or '').startswith('어느 분류에 넣을까?') and len(raw) <= 20:
+        # 12-20: '기타' went to the model, which answered as if it were an edit: ask the same question again
+        return _with_note(_need_info(ctx, 'create_todo', fields, ctx.draft_question), '네 가지 중에서 골라 주세요.')
     # 일반 답변(예: 장소 변경)은 모델에게 맡기되 draft는 유지
     return None
 
@@ -898,7 +906,7 @@ def _stage_create(a, ctx, *, previous_move=None):
     if not re.search(r'고정|반드시|수업|회의', raw) and not old_fields.get('fixed'):
         fields['fixed'] = False
     title = _schedule_title(raw, str(fields.get('title') or '').strip())
-    if title and _not_a_registration_title(title):
+    if title and (_not_a_registration_title(title) or (_BARE_REQUEST.fullmatch(raw) and not old_fields.get('title'))):
         title = old_fields.get('title') or ''
     from agent.casual import tidy_title
     if span and title:  # '9시까지 공부' left over from the range

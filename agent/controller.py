@@ -907,6 +907,23 @@ def _revise_registration(ctx, fields, changes):
         raise
 
 
+_DOMAIN_QUESTION = '어느 분류에 넣을까?'
+_ANY_DOMAIN = re.compile(r'(?:아무\s*거나|아무\s*데나|상관\s*없어|알아서|네가|몰라|모르겠|글쎄)')
+
+
+def _domain_answer(raw, ctx, fields):
+    """12-20: the question lists 공부·진로·일·생활·사람·관계, so those words answer it ('공부', '공부로 해줘', '생활에 넣어줘')."""
+    if not (ctx.draft_question or '').startswith(_DOMAIN_QUESTION):
+        return ''
+    text = re.sub(r'\s*(?:분류|카테고리)?(?:에|에다)?\s*넣어\s*(?:줘|주세요|줄래)?[.!]?\s*$', '', raw.strip())
+    text = re.sub(r'\s*(?:분류|카테고리)(?=\s*(?:(?:으로|로)|[.!]|$))', '', text)
+    text = _SCHEDULE_TITLE_METADATA.sub(' ', text).strip(' ,，')  # '공부 3시': the time is read by _stage_create
+    domain = _understand.domain_value(text, answer=True)
+    if not domain and len(raw) <= 20 and _ANY_DOMAIN.search(raw):
+        domain = _registration_domain(fields.get('title', ''), '')
+    return domain
+
+
 def _registration_turn(raw, ctx, evidence):
     pending = ctx.pending if ctx.pending and ctx.pending['action'] == 'create_todo' else None
     draft = ctx.draft if ctx.draft and ctx.draft['intent'] == 'create_todo' else None
@@ -926,6 +943,9 @@ def _registration_turn(raw, ctx, evidence):
         return _revise_registration(ctx, fields, {})
     if norm in NO_WORDS or norm in YES_WORDS:
         return None
+    answered = '' if pending else _domain_answer(raw, ctx, fields)
+    if answered:
+        return _revise_registration(ctx, fields, {'domain': answered, 'domain_selected': True})
     domain = _domain_in_text(raw)
     is_question = re.search(r'맞(?:아|나요|습니까)|어울려|맞는\s*분류|어떤\s*(?:분류|영역)|분류가\s*뭐', raw)
     if is_question and (domain or re.search(r'분류|영역|카테고리', raw)):
@@ -2658,6 +2678,21 @@ def _weekly_after(text, ctx):
     return {**result, **{k: '매주 반복으로 바꿀게요. ' + result[k] for k in ('message', 'question') if result.get(k)}}
 
 
+_APPROVED_AGAIN = re.compile(r'(?:승인(?:할게요?|합니다|해\s*(?:줘|주세요)?)?|확인|저장(?:해\s*(?:줘|주세요))?)[.!]?')
+
+
+def _already_saved(ctx):
+    """12-20: '승인' after a change that was saved at once: say it is saved, and how."""
+    try:
+        row = _session(ctx.last_read_session[0][0]) if ctx.last_read_session else None
+        title = _todo(row['todo_id'])['title'] if row else ''
+    except AgentError:
+        row = None
+    if not row:
+        return '이미 저장했어요. 따로 승인하지 않아도 돼요.'
+    return f'이미 저장했어요. ‘{title}’ {_undo.when(row)}'
+
+
 def _turn_v26(raw, ctx, *, client=None, registration_value=False):
     """One chat turn. Sub-tasks and a note written into a registration sentence
     ("... 등록해줘. 세부 할 일: 기획, 개발 / 노트: 내용") ride along with the TODO proposal."""
@@ -2693,6 +2728,28 @@ def _turn_v26(raw, ctx, *, client=None, registration_value=False):
     weekly = _weekly_after(text, ctx) if text and not registration_value else None
     if weekly is not None:
         return weekly
+    if text and not registration_value and ctx.last_change and ctx.last_read_session and _idle(ctx):
+        # 12-20: '내일 9시부터 12시야' right after adding one schedule: its time, not a note and not a new question
+        try:
+            row = _session(ctx.last_read_session[0][0])
+        except AgentError:
+            row = None
+        fixed = _understand.time_fix(text, row) if row else None
+        if fixed:
+            ctx.detail_offer = ctx.detail_todo_id = None
+            ctx.messages.append({'role': 'user', 'content': text})
+            if (fixed['date'], fixed['time'], fixed['minutes']) == (row['work_date'], row['start_time'], row['minutes']):
+                return _reply(ctx, 'answered', _already_saved(ctx))
+            try:
+                return _stage_session_fields(ctx, row, {'work_date': fixed['date'], 'start_time': fixed['time'],
+                                                        'minutes': fixed['minutes']})
+            except AgentError as exc:
+                return _reply(ctx, 'needs_information', str(exc))
+        # '응' answers the open '세부 할 일이나 노트도 적을까요?'; without that offer it is one more approval
+        if _APPROVED_AGAIN.fullmatch(text) or (not ctx.detail_offer and text.lower().rstrip('.!') in YES_WORDS):
+            ctx.detail_offer = ctx.detail_todo_id = None
+            ctx.messages.append({'role': 'user', 'content': text})
+            return _reply(ctx, 'answered', _already_saved(ctx))
     place = _place_answer(text) if text and not registration_value else None
     if place and ctx.last_read_session and not (ctx.pending or active_operation(ctx)):
         # 12-18: '장소는 학교 연구실' right after adding (or reading) one schedule: that schedule's place
@@ -3026,6 +3083,8 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
             ctx.last_cancelled_repeat = dict(ctx.repeat_draft)
         clear_work(ctx)
         return _reply(ctx, 'cancelled', '진행 중인 요청을 취소했어. DB는 그대로야.')
+    if intent == Intent.APPROVE and not ctx.pending and not current and ctx.last_change:
+        return _reply(ctx, 'answered', _already_saved(ctx))
     if intent == Intent.APPROVE and not ctx.pending and current not in {Intent.CREATE, Intent.UPDATE}:
         return _reply(ctx, 'no_pending', NO_PENDING_TEXT)
     field_revision = ctx.pending and ctx.pending.get('field_edit')

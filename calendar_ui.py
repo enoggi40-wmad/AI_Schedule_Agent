@@ -18,6 +18,7 @@ from agent.readers import AgentError, _session_query, editable_todos_on
 from database.connection import DB_LOCK, db, korea_now
 import card_menu
 from services.calendar import format_session_interval
+from services.overlaps import travel_notes
 from services.plain_text import plain
 from services.todo_details import display_titles
 from services.legacy import session_rows
@@ -272,6 +273,12 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
         else:
             ongoing.append((todo, [], '진행 기간'))
 
+    # 12-20: the same travel-time line as on the 일정 screen, right above the later of the two cards.
+    with DB_LOCK:
+        short = travel_notes([s for s in sessions if s['todo_id'] in by_id],
+                             lambda s: s['location'] or by_id[s['todo_id']]['location'] or '',
+                             {tid: todo['title'] for tid, todo in by_id.items()})
+
     def show_cards(items):
         # UI 9단계: one line 'time  title' with the category colour, like the 일정 screen; tap to open.
         for todo, shown, label in items:
@@ -279,6 +286,8 @@ def _show_day_list(rows, sessions, day, assigned, render_card, render_fields):
             picked = st.session_state.get('_cal_todo') == tid
             times = ', '.join(format_session_interval(s) for s in shown) or label
             colour = CARD_CLASS.get(todo['domain'], 'dom-class')
+            for note in short.get(tid, ()):
+                st.markdown(f'<div class="travel-gap">🚶 {html.escape(note)}</div>', unsafe_allow_html=True)
             with st.container(key=f'cal_card_{colour}_{tid}'):
                 with st.expander(f"{times}\u2003**{todo['title'] or ''}**".replace('~', '\\~'), expanded=picked):
                     render_card(todo, shown, date_label=label)
