@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 import api  # noqa: F401  (switches the database code to API mode; must stay first)
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.readers import AgentError
 from api import chat, devices, runtime, screens
-from services import places
+from services import places, speech
 from services.plain_text import plain
 
 
@@ -115,7 +116,9 @@ class TodoIn(Body):
     project: Name = ''
     content: str = Field('', max_length=1000)
     fixed: bool = False
-    allow_overlap: bool = False
+    overlap: Literal['', 'keep', 'split', 'move'] = Field('', description='겹칠 때 고른 답. 비우면 고를 것을 돌려준다')
+    overlap_with: int | None = Field(None, description='그 답이 말하는 기존 일정의 id')
+    move_to: str = Field('', description="overlap='move'일 때 기존 일정의 새 시작 시각")
 
 
 class TodoEdit(Body):
@@ -303,6 +306,11 @@ def session_add(todo_id: int, body: SessionIn, device: Current):
     return _run(device, screens.add_session, device, todo_id, body.model_dump())
 
 
+@app.get('/todos/{todo_id}/sessions/{session_id}/free', tags=['할 일'])
+def free_times(device: Current, todo_id: int, session_id: int, day: str = ''):
+    return _run(device, screens.free_times, todo_id, session_id, day)
+
+
 @app.patch('/todos/{todo_id}/sessions/{session_id}', tags=['할 일'])
 def session_edit(todo_id: int, session_id: int, body: SessionEdit, device: Current):
     return _run(device, screens.edit_session, device, todo_id, session_id,
@@ -323,6 +331,35 @@ def proposal(proposal_id: str, body: Decision, device: Current):
 def undo(device: Current):
     """채팅이든 화면이든 마지막으로 바로 저장한 변경 하나를 되돌려요."""
     return _run(device, screens.undo, device)
+
+
+MAX_AUDIO = 1_500_000  # a minute of speech is about 250 KB
+
+
+@app.post('/speech', tags=['AI 채팅'])
+async def speech_to_text(request: Request, _device: Current):
+    """The text of a recording (the raw bytes as the body). Nothing is saved, and nothing is sent to the chat:
+    the user checks the text first."""
+    audio = bytearray()
+    async for chunk in request.stream():
+        audio += chunk
+        if len(audio) > MAX_AUDIO:
+            raise HTTPException(413, '녹음이 너무 길어요. 1분 안으로 말해 주세요.')
+    if not speech.available():
+        raise HTTPException(503, '지금은 음성을 쓸 수 없어요. 글로 적어 주세요.')
+
+    def listen():
+        with runtime.listening():
+            return speech.transcribe(bytes(audio))
+    try:
+        text = await run_in_threadpool(listen)
+    except runtime.ServerBusy:
+        raise
+    except Exception:  # noqa: BLE001 - a broken recording; the cause is not logged with what was said
+        text = ''
+    if not text:
+        raise HTTPException(400, '잘 안 들렸어요. 마이크 가까이에서 다시 말해 주세요.')
+    return {'text': text[:1000]}
 
 
 @app.get('/places', tags=['장소'])

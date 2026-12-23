@@ -9,6 +9,11 @@ data/todo_calendar.html
 __pycache__/
 .venv/
 .venv-api/
+.node/
+node_modules/
+.next*/
+next-env.d.ts
+*.tsbuildinfo
 
 # API keys and secrets
 .env

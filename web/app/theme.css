@@ -1,0 +1,37 @@
+/* 디자인을 바꾸는 파일은 여기 하나예요. 색, 글꼴, 모서리, 그림 주소가 모두 있어요. 설명: web/DESIGN.md */
+:root {
+  /* 바탕 */
+  --bg: #14161c;
+  --card: #1e222b;
+  --card-2: #262b36;
+  --line: #2e3442;
+  --shade: rgba(0, 0, 0, .55);
+  /* 글자 */
+  --text: #e6e9f0;
+  --muted: #9aa2b2;
+  /* 강조 */
+  --accent: #8aa8ff;
+  --on-accent: #14161c;
+  --good: #5fd39a;
+  --warn: #e0a64a;
+  --danger: #ff8f7a;
+  --bubble-me: #2a3550;
+  /* 분류 색: 공부, 진로·일, 사람·관계, 생활 */
+  --study: #6ea8fe;
+  --career: #f4a259;
+  --people: #e58fb8;
+  --life: #6cc28a;
+  --etc: #9aa0aa;
+  /* 글꼴 */
+  --font: 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  --size: 16px;
+  --size-small: 14px;
+  --size-title: 24px;
+  /* 모서리 */
+  --round: 16px;
+  --round-small: 10px;
+  /* 그림 */
+  --image-ai: url('/images/ai-button.svg');
+  --image-mic: url('/images/mic.svg');
+  --image-empty: url('/images/empty.svg');
+}

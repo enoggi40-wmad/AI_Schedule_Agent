@@ -160,7 +160,6 @@ def edits(client):
     assert a.call('GET', path)['sessions'][0]['interval'] == '14:00~15:00'
     a.call('POST', path + '/sessions', {'date': DAY, 'start_time': '18:00', 'minutes': 30})
     assert len(a.call('GET', path)['sessions']) == 2
-    a.call('POST', '/todos', {'title': '겹침', 'date': DAY, 'start_time': '14:30', 'minutes': 60}, status=400)
     a.call('POST', '/todos', {'title': '지난 날', 'date': '2020-01-01', 'start_time': '10:00', 'minutes': 60}, status=400)
     a.call('POST', '/todos', {'title': '시간 없음', 'date': DAY}, status=400)
     assert a.call('POST', '/todos', {'title': '언젠가'})['status'] == 'saved'
@@ -172,6 +171,35 @@ def edits(client):
     assert [c['todo']['title'] for c in day['cards']] == ['독서'] and len(day['cards'][0]['sessions']) == 2, day
     a.call('POST', '/chat', {'text': ' '}, status=400)
     a.call('PATCH', path, {'storage': 'x'}, status=422)
+
+
+def overlap_choices(client):
+    """Nothing is saved and nothing moves until a choice is picked; every choice can be undone."""
+    a = Phone(client)
+    a.call('POST', '/todos', {'title': '공부', 'date': DAY, 'start_time': '13:00', 'minutes': 180})
+    todo = a.call('GET', '/todos')[0]
+    old = a.call('GET', f"/todos/{todo['id']}")['sessions'][0]
+    new = {'title': '전화', 'date': DAY, 'start_time': '14:00', 'minutes': 30}
+    times = lambda: sorted((c['todo']['title'], s['interval']) for c in a.call('GET', f'/calendar/{DAY}')['cards'] for s in c['sessions'])  # noqa: E731
+    before = times()
+    asked = a.call('POST', '/todos', new)
+    choice = asked['overlap']
+    assert asked['status'] == 'overlap' and choice['can_split'] and choice['with']['id'] == old['id'], asked
+    assert choice['new_times'] and choice['old_times'] and times() == before, asked
+    a.call('POST', '/todos', new | {'overlap': 'keep', 'overlap_with': old['id'] + 99}, status=409)
+    for pick, want in (({'overlap': 'keep'}, [('공부', '13:00~16:00'), ('전화', '14:00~14:30')]),
+                       ({'overlap': 'split'}, [('공부', '13:00~14:00'), ('공부', '14:30~16:00'), ('전화', '14:00~14:30')]),
+                       ({'overlap': 'move', 'move_to': '18:00'}, [('공부', '18:00~21:00'), ('전화', '14:00~14:30')])):
+        saved = a.call('POST', '/todos', new | pick | {'overlap_with': old['id']})
+        assert saved['status'] == 'saved' and saved['can_undo'] and times() == want, (saved, times())
+        if pick['overlap'] == 'keep':
+            pairs = a.call('GET', f'/today?day={DAY}')['overlaps']
+            assert len(pairs) == 1 and old['id'] in pairs[0], pairs
+            assert a.call('GET', f'/calendar/{DAY}')['overlaps'] == pairs
+            free = a.call('GET', f"/todos/{todo['id']}/sessions/{old['id']}/free")['times']
+            assert len(free) == 3 and '13:00' not in [f['time'] for f in free], free
+        a.call('POST', '/undo')
+        assert times() == before, times()
 
 
 def correction_form(client):
@@ -191,6 +219,21 @@ def correction_form(client):
     assert a.titles() == ['기존']
     assert a.say('응', turn_id=asked['turn_id'])['status'] == 'committed'
     assert a.titles() == ['기존', '교수님 상담']
+
+
+def speech_needs_a_device(client):
+    a, heard = Phone(client), main.speech.transcribe
+    try:
+        main.speech.transcribe = lambda audio: '내일 공부' if audio == b'voice' else ''
+        send = lambda data, **headers: client.post('/speech', content=data, headers=headers)  # noqa: E731
+        assert send(b'voice').status_code == 401
+        mine = {'Authorization': f'Bearer {a.token}'}
+        assert send(b'voice', **mine).json() == {'text': '내일 공부'}
+        assert send(b'noise', **mine).status_code == 400
+        assert send(b'x' * (main.MAX_AUDIO + 1), **mine).status_code == 413
+        assert a.call('GET', '/chat')['log'] == []  # only text to check; nothing was said to the AI
+    finally:
+        main.speech.transcribe = heard
 
 
 def places_stay_apart(client):
@@ -363,7 +406,8 @@ def default_db_never_opened(_client):
     assert OPENED and all(path.startswith(root) for path in OPENED), [p for p in OPENED if not p.startswith(root)]
 
 
-TESTS = [token_is_required, chat_and_undo_stay_apart, approvals_stay_apart, screens_stay_apart, edits, correction_form,
+TESTS = [token_is_required, chat_and_undo_stay_apart, approvals_stay_apart, screens_stay_apart, edits, overlap_choices, correction_form,
+         speech_needs_a_device,
          places_stay_apart, many_at_once, ai_turns_overlap, busy, restart_keeps_data, no_device_no_db,
          nothing_written_down, device_limit, default_db_never_opened]
 

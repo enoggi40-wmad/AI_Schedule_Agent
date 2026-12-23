@@ -2,5 +2,8 @@
 fastapi==0.168.4
 uvicorn==0.58.0
 python-multipart==0.0.37
+# 음성인식 (이 컴퓨터 안에서 글자로 바꿈). av 16 이상과는 맞지 않는다
+faster-whisper==1.2.1
+av>=11,<16
 # 테스트용
 httpx==0.29.0

@@ -9,15 +9,16 @@ import json
 import secrets
 
 from agent import todo_editor
-from agent.actions import DETAIL_OFFER, AgentContextV26, _stage
-from agent.creation_conflict import creation_collision
+from agent.actions import DETAIL_OFFER, AgentContextV26, _stage, stage_single_creation
+from agent.controller import _clock_choices
+from agent.creation_conflict import conflict_state, creation_collision, suggested_times
 from agent.daily_range import is_daily
 from agent.navigation import day_label, screen_title
 from agent.readers import AgentError, _date, _int, _read_quest_log, _session_query, _time, editable_todos_on
 from database.connection import DOMAINS, db, korea_now
 from services import places, priority_reasons
 from services.calendar import format_session_interval, quest_date_label, quest_todos_with_dates
-from services.legacy import session_valid
+from services.legacy import session_collision, session_valid
 from services.overlaps import overlap_pairs, overlap_text, travel_notes
 from services.plain_text import domain_label, plain
 from services.priorities import empty_message, top_three
@@ -92,7 +93,7 @@ def day(value=None):
             'cards': list(cards.values()), 'first': first, 'has_todos': bool(todos),
             'first_empty': empty_message() if value == today and not first else '',
             'overlap': overlap_text(pairs, titles) if pairs else '',
-            'overlapping_session_ids': sorted({s['id'] for pair in pairs for s in pair})}
+            'overlaps': [[a['id'], b['id']] for a, b in pairs]}
 
 
 def calendar(start, end):
@@ -114,6 +115,7 @@ def calendar_day(value):
     assigned = {row[0] for row in db.execute('SELECT todo_id FROM selected_pattern_dates WHERE work_date=?', (value,))}
     notes = travel_notes(sessions, lambda s: s.get('location') or todos[s['todo_id']]['location'] or '',
                          {tid: row['title'] for tid, row in todos.items()})
+    later = {row[0] for row in db.execute('SELECT DISTINCT todo_id FROM work_sessions WHERE work_date>?', (value,))}
     by_todo = {}
     for session in sessions:
         by_todo.setdefault(session['todo_id'], []).append(session)
@@ -124,9 +126,10 @@ def calendar_day(value):
                                         ('마감', row['deadline'] == value), ('지정 수행일', row['id'] in assigned),
                                         ('시작일', not shown and row['schedule_date'] == value)) if on]
         card = {'todo': _todo(row), 'sessions': [_session(s) for s in shown], 'travel_notes': notes.get(row['id'], []),
-                'label': ' · '.join(labels) or ('' if shown else '진행 기간')}
+                'label': ' · '.join(labels) or ('' if shown else '진행 기간'), 'last_day': row['id'] not in later}
         (active if shown or labels else ongoing).append(card)
-    return {'date': value, 'title': day_label(date.fromisoformat(value)), 'cards': active, 'ongoing': ongoing}
+    return {'date': value, 'title': day_label(date.fromisoformat(value)), 'cards': active, 'ongoing': ongoing,
+            'overlaps': [[a['id'], b['id']] for a, b in overlap_pairs(sessions)]}
 
 
 def quest():
@@ -193,9 +196,10 @@ def todo(tid):
     return _todo(row) | {'sessions': [_session(s) for s in todo_editor.schedule_rows(tid)]}
 
 
-def _offer(device, proposal):
-    """Save a small change now, or keep a large one until POST /proposals/{id}."""
-    if todo_editor.is_small(proposal):
+def _offer(device, proposal, *, chosen=False):
+    """Save a small change now, or keep a large one until POST /proposals/{id}.
+    chosen: the user has just picked exactly this from the overlap choices, so it is not asked a second time."""
+    if chosen or todo_editor.is_small(proposal):
         message, record = todo_editor.save_now(proposal)
         device.ctx.last_change = record
         return {'status': 'saved', 'message': plain(message.replace('\n\n' + DETAIL_OFFER, '')), 'can_undo': bool(record)}
@@ -240,13 +244,50 @@ def create(device, data):
         if not ok:
             raise AgentError(reason)
         other, reason = creation_collision(args)
-        if other and not data['allow_overlap']:
-            raise AgentError(f"‘{other['title']}’ 일정과 겹쳐요 ({reason}). 시간을 바꾸거나 겹쳐도 저장을 골라 주세요.")
         if other:
-            args['allow_overlap'] = True
+            return _overlapping(device, args, other, reason, data)
     proposal = AgentContextV26(ui_mode='streamlit')
     _stage('create_todo', args, proposal)
     return _offer(device, proposal)
+
+
+def _times(row, clocks):
+    return [{'time': clock, 'interval': format_session_interval(dict(row) | {'start_time': clock})} for clock in clocks]
+
+
+def _overlapping(device, args, other, reason, data):
+    """The same choices as in the chat. Nothing is saved, and no other schedule moves, until one is picked."""
+    state, question = conflict_state(args, other, reason)
+    old, choice = state['original'], data['overlap']
+    if not choice:
+        new = {'work_date': args['date'], 'start_time': args['time'], 'minutes': args['minutes']}
+        return {'status': 'overlap', 'message': plain(question), 'overlap': {
+            'with': _session(old) | {'title': old['title']}, 'can_split': state['split'], 'travel': bool(state['travel']),
+            'new_times': _times(new, suggested_times(args, state, moving=False)),
+            'old_times': [] if state['blocked'] else _times(old, suggested_times(args, state, moving=True))}}
+    if data['overlap_with'] != old['id']:
+        raise Changed
+    proposal = AgentContextV26(ui_mode='streamlit')
+    if choice == 'keep':
+        stage_single_creation(args, proposal, keep=old | {'travel': state['travel']})
+    elif choice == 'split':
+        stage_single_creation(args, proposal, split=old)
+    else:
+        stage_single_creation(args, proposal, move={'original': old, 'time': _time(data['move_to'])})
+    return _offer(device, proposal, chosen=True)
+
+
+def free_times(tid, sid, day_=''):
+    """Up to three starts at which this schedule meets nothing else, nearest to its time now."""
+    row, todo_ = _occurrence(tid, sid), _snapshot(tid)
+    value, minutes = _date(day_) if day_ else row['work_date'], row['minutes']
+
+    def free(clock):
+        return (session_valid(value, clock, minutes, todo_['deadline'], todo_['deadline_time'])[0]
+                and not session_collision(value, clock, minutes, row['location'] or '', tid, exclude_session_id=sid)[0])
+    if todo_editor.is_fixed(row['fixed']) or todo_editor.is_fixed(todo_['fixed']):
+        return {'times': []}
+    return {'times': _times(row, _clock_choices(value, minutes, row['start_time'], free))}
 
 
 def edit(device, tid, fields, items, notes, version):
@@ -295,12 +336,12 @@ def change_places(change, *args):
     try:
         change(*args)
     except ValueError as exc:
-        raise AgentError(str(exc)) from exc
+        raise AgentError(str(exc).replace('이미 지도에 있어요', '이미 있어요')) from exc  # this app has a list, no map
     return place_map()
 
 
 def set_travel(a, b, minutes):
     known = {place['name'] for place in places.places()}
     if not {a, b} <= known:
-        raise AgentError('지도에 있는 장소를 골라 주세요.')
+        raise AgentError('목록에 있는 장소를 골라 주세요.')
     return change_places(places.set_travel, a, b, minutes)

@@ -19,6 +19,20 @@ _turns = threading.BoundedSemaphore(MAX_TURNS)
 _model = threading.Lock()
 
 
+_listening = threading.BoundedSemaphore(int(os.environ.get('TODO_AGENT_MAX_SPEECH', '2')))  # one read, one waiting
+
+
+@contextmanager
+def listening():
+    """A place in the queue for turning one recording into text."""
+    if not _listening.acquire(blocking=False):
+        raise ServerBusy
+    try:
+        yield
+    finally:
+        _listening.release()
+
+
 @contextmanager
 def chat_turn():
     """A place in the queue for one chat turn, taken before the turn changes anything.
