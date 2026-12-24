@@ -1,11 +1,12 @@
 'use client';
 import { Fragment, useEffect, useState } from 'react';
 import { addMonths, monthGrid, today } from '@/lib/dates';
-import type { CalendarDay, Card, Month } from '@/lib/types';
+import type { CalendarDay, Card, Catalog, DiaryMarks, Month } from '@/lib/types';
 import { AddDialog } from './AddDialog';
 import { DOMAINS } from './EditDialog';
 import { OverlapAlert } from './OverlapAlert';
-import { useData, Waiting } from './store';
+import { picture } from './DiaryPaper';
+import { useData, useStore, Waiting } from './store';
 import { TodoCard } from './TodoCard';
 
 const MAX_DOTS = 4;
@@ -15,6 +16,9 @@ export function CalendarScreen({ picked, setPicked, month, setMonth }: {
 }) {
   const { first, last, cells } = monthGrid(month);
   const { data, error, again } = useData<Month>(`/calendar?start=${first}&end=${last}`);
+  const diary = useData<DiaryMarks>(`/diary?start=${first}&end=${last}`).data;
+  const stickers = useData<Catalog>('/diary/catalog').data?.stickers ?? [];
+  const decorated = new Map(diary?.days.map((d) => [d.day, stickers.find((s) => s.id === d.sticker)]));
   // One circle per to-do and day, filled when it is due that day.
   const marks = new Map<string, Map<number, { domain: string; due: boolean; text: string[] }>>();
   const mark = (day: string, id: number, domain: string, text: string, due = false) => {
@@ -44,8 +48,9 @@ export function CalendarScreen({ picked, setPicked, month, setMonth }: {
           const dots = [...(marks.get(day)?.values() ?? [])];
           return (
             <button key={day} className={[day === today() && 'today', day === picked && 'picked'].filter(Boolean).join(' ')}
-              aria-label={[`${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`, ...dots.flatMap((dot) => dot.text)].join(', ')}
+              aria-label={[`${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`, ...dots.flatMap((dot) => dot.text), decorated.has(day) && '다이어리 있음'].filter(Boolean).join(', ')}
               onClick={() => setPicked(day)}>
+              {decorated.has(day) && <DiaryMark src={picture('stickers', decorated.get(day))} />}
               <span className="n">{Number(day.slice(8))}</span>
               <span className="dots">
                 {dots.slice(0, MAX_DOTS).map((dot, i) => <i key={i} className={dot.due ? 'dot due' : 'dot'} data-domain={dot.domain} />)}
@@ -61,8 +66,15 @@ export function CalendarScreen({ picked, setPicked, month, setMonth }: {
   );
 }
 
+/** The small sign of a decorated day: a sticker of its page, or a pencil. */
+function DiaryMark({ src }: { src: string }) {
+  // eslint-disable-next-line @next/next/no-img-element -- a small local picture that needs no optimizer
+  return <span className="decorated" aria-hidden>{src ? <img src={src} alt="" /> : '✎'}</span>;
+}
+
 function DayPanel({ day, onClose }: { day: string; onClose: () => void }) {
   const { data, error, again } = useData<CalendarDay>(`/calendar/${day}`);
+  const { goTo } = useStore();
   const [adding, setAdding] = useState(false);
   const [more, setMore] = useState(false);
   useEffect(() => {
@@ -87,6 +99,7 @@ function DayPanel({ day, onClose }: { day: string; onClose: () => void }) {
       <div className="body">
         {!data ? <Waiting error={error} again={again} /> : (
           <>
+            <button className="fold" onClick={() => goTo({ page: 'diary', day })}>✎ 이날 다이어리 열기</button>
             {day >= today() && <OverlapAlert cards={data.cards} pairs={data.overlaps} />}
             {data.cards.map(show)}
             {data.cards.length === 0 && <p className="muted">이 날짜에 잡힌 일정이나 마감이 없어요.</p>}

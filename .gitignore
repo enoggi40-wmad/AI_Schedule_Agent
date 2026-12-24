@@ -3,6 +3,12 @@ data/*.db
 data/*.db-*
 data/*.sqlite3
 data/logs/
+data/public_host.txt
+data/kakao.json*
+
+# Raw design files and fonts as received: large, and font licences are not checked yet
+design/**/*.zip
+design/받은파일-*/폰트/
 data/*/
 data/todo_calendar.html
 *.pyc

@@ -1,0 +1,8 @@
+[
+  {"id": "grid", "name": "모눈종이", "file": "grid.svg"},
+  {"id": "picnic", "name": "소풍", "file": "picnic.svg"},
+  {"id": "night", "name": "밤하늘", "file": "night.svg", "dark": true},
+  {"id": "ribbon", "name": "리본", "file": "ribbon.webp"},
+  {"id": "room", "name": "방", "file": "room.webp"},
+  {"id": "room-empty", "name": "빈 방", "file": "room-empty.webp"}
+]

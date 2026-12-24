@@ -33,6 +33,17 @@ export function StoreProvider({ children, openChat, openGuide, goTo }: {
   const [busy, setBusy] = useState(false);
   const refresh = useCallback(() => setVersion((n) => n + 1), []);
 
+  // Coming back to the window: another device may have changed something.
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', back);
+    addEventListener('focus', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      removeEventListener('focus', back);
+    };
+  }, [refresh]);
+
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), notice.undo ? 12_000 : 6_000);

@@ -1,0 +1,260 @@
+[tabs]
+PASS starts on the main tab 
+PASS three tabs 
+PASS main shows what is left and what to do first 
+PASS next schedule on the first screen 
+PASS way into the scheduler 
+PASS next day 
+PASS refresh keeps the day 
+PASS picked day in the address 
+PASS refresh keeps the open day 
+PASS back closes the day 
+PASS ✕ closes the day 
+PASS diary opens from the calendar 
+PASS back returns to that day 
+PASS todo view 
+PASS refresh keeps 할 일 
+PASS scheduler reopens on the view used last 
+PASS chat from 오늘의 하루, closed by back and by ✕ 
+PASS chat from 일정, closed by back and by ✕ 
+PASS chat from 캘린더, closed by back and by ✕ 
+PASS chat from 할 일, closed by back and by ✕ 
+PASS chat from 다이어리, closed by back and by ✕ 
+PASS settings 
+PASS refresh keeps settings 
+PASS back closes the window only 
+PASS ◀ goes to the main tab 
+PASS AI button does not cover the editor 
+PASS sticker tab renamed 
+PASS back leaves the editor and saves 
+PASS it is still there 
+PASS address / 
+PASS address /#old 
+PASS address /#today/2026-99-99 
+PASS address /#todo 
+PASS address /#settings 
+PASS an old invite opens the main tab and leaves the address 
+PASS fits a 320 px phone 
+PASS tab names on one line 
+37 passed; problems: none
+
+[look]
+PASS next schedule is on the first screen 
+PASS title font is used 
+PASS app name 
+PASS empty cat slot shows nothing 
+PASS a new background is saved 
+PASS width fits everywhere 
+PASS nothing is missing 
+PASS text contrast 4.5 or more 
+8 passed; problems: none
+
+[check]
+PASS first visit 
+PASS guide only once 
+PASS token hidden from scripts 
+PASS chat add shows on 일정 
+PASS phone width fits 
+PASS add by form 
+PASS edit time 
+PASS undo edit 
+PASS text stays text 
+PASS tick 
+PASS complete 
+PASS undo complete 
+PASS reload keeps data 
+PASS todo tab 
+PASS delete can be cancelled 
+PASS delete 
+PASS second browser is separate 
+PASS other site refused 
+PASS pc width fits 
+PASS panel hides nothing 
+PASS lost device is told 
+21 passed; problems: none
+
+[stage3]
+PASS nothing saved while asking 
+PASS split 
+PASS split undone 
+PASS move the old one 
+PASS move undone 
+PASS move the new one 
+PASS overlap alert moves one 
+PASS long press opens the menu 
+PASS edit offers free times 
+PASS short tap opens the card 
+PASS scrolling opens nothing 
+PASS right click, delete 
+PASS place and travel time 
+PASS rename keeps the time 
+PASS short travel time is told 
+PASS phone width fits 
+PASS voice becomes text 
+PASS voice is not sent by itself 
+18 passed; problems: none
+
+[diary]
+PASS every schedule is a sticker by itself 
+PASS nothing saved by looking 
+PASS 12 stickers 
+PASS sticker saved by itself 
+PASS one finger moves 
+PASS page stays still when something is picked 
+PASS two fingers resize and turn 
+PASS undo takes the whole pinch back 
+PASS redo 
+PASS text stays text 
+PASS text colour, size and turn 
+PASS send back 
+PASS edit text 
+PASS background 
+PASS a schedule sticker moves, turns and changes look 
+PASS take a schedule off the page 
+PASS the tab lists the day and what is on the page 
+PASS put it back as it was 
+PASS take all off 
+PASS put all on 
+PASS change the look from the tab 
+PASS back to the tab 
+PASS real schedule untouched 
+PASS view shows what was made 
+PASS scrolling moves no sticker 
+PASS reload keeps the page 
+PASS phone width fits 
+PASS calendar marks the day 
+PASS open from the calendar 
+PASS next day is its own page 
+PASS a changed schedule shows on its sticker 
+PASS the new time is on it 
+PASS places stay after a schedule edit 
+PASS a new schedule gets a sticker 
+PASS in a free place 
+PASS same look on phone and PC 
+PASS mouse moves 
+PASS size handle 
+PASS turn handle 
+PASS arrow key 
+PASS delete key 
+PASS ctrl+z 
+PASS second window is told, nothing overwritten 
+PASS take the other 
+PASS undo brings mine back 
+PASS keep mine 
+PASS undo shows the other 
+PASS without a connection it says so and stays open 
+PASS saved after the connection is back 
+PASS a reload right after a change keeps it 
+PASS another device sees an empty page 
+PASS small phone: all buttons visible 
+PASS 1 schedules fit and do not overlap 
+PASS 5 schedules fit and do not overlap 
+PASS 6 schedules fit and do not overlap 
+PASS 12 schedules fit and do not overlap 
+PASS 14 schedules fit and do not overlap 
+PASS an empty day says so 
+PASS real schedule still untouched 
+59 passed, problems: none
+
+[draw]
+PASS nothing is drawn outside drawing 
+PASS all drawing buttons fit 
+PASS page stays still 
+PASS a finger draws, saved by itself 
+PASS the line is simplified 
+PASS stickers do not move while drawing 
+PASS the line is under the finger 
+PASS highlighter, thicker 
+PASS a tap makes a dot 
+PASS a second finger is ignored 
+PASS no scroll or zoom 
+PASS undo takes one line 
+PASS redo 
+PASS eraser takes the touched line only 
+PASS eraser leaves stickers 
+PASS undo brings a rubbed line back 
+PASS finishing moves no line 
+PASS cut to size 
+PASS picked after finishing 
+PASS the drawing moves 
+PASS it turns and gets smaller 
+PASS eraser on a turned drawing 
+PASS back again 
+PASS a sticker between the lines can be picked 
+PASS ten quick lines are on the page 
+PASS a reload right after drawing keeps all 
+PASS opening the editor saves nothing 
+PASS same look on phone and PC 
+PASS the mouse draws, a line ends at the edge 
+PASS ctrl+z while drawing 
+PASS escape ends drawing first 
+PASS a dense drawing is saved 
+PASS drawing on a dense page keeps up (phone) 
+PASS drawing on a dense page keeps up (PC) 
+PASS nearly full is said 
+PASS a full page says so 
+PASS the full message fits 
+PASS nothing is lost on a full page 
+PASS another device has no drawing 
+PASS all buttons fit on a small phone 
+PASS real schedule untouched 
+41 passed, problems: none
+
+[kakao]
+PASS made-up schedule 
+PASS cancel at Kakao 
+PASS Kakao down 
+PASS app still works 
+PASS connected 
+PASS nothing left in the address 
+PASS button says so 
+PASS trip cookie is gone 
+PASS unknown account stays outside 
+PASS and has no cookie 
+PASS finds its schedule 
+PASS and shows it 
+PASS the cookie is safe 
+PASS forged answer 
+PASS asks which one 
+PASS keeping it changes nothing 
+PASS changing shows the other one 
+PASS a made-up question does nothing 
+PASS taken off 
+PASS schedule stays 
+PASS can be connected again 
+PASS width fits 
+PASS laptop address says to use the phone 
+PASS another site cannot begin it 
+24 passed; problems: none
+
+[gate]
+PASS page without an invite (local) 
+PASS every API address refuses (local) 
+PASS no docs, files or data (local) 
+PASS page without an invite (public) 
+PASS every API address refuses (public) 
+PASS no docs, files or data (public) 
+PASS another name is not answered 
+PASS headers 
+PASS another site cannot use a code 
+PASS from outside: a safe cookie, no token in the answer 
+PASS used code 
+PASS a huge body is refused 
+PASS too much at once is refused 
+PASS the code leaves the address bar 
+PASS a wrong code says so 
+PASS the link has the public address 
+PASS the QR code can be read and is the link 
+PASS the phone shows the laptop schedule 
+PASS the laptop says so 
+PASS coming back to the laptop shows what the phone added 
+PASS a connected phone keeps its schedule 
+PASS gone from the list 
+PASS the open phone is shut out at once 
+PASS and stays out 
+PASS a tester starts empty 
+PASS small phone width fits 
+26 passed, problems: none
+
+[API]
+34/34 passed

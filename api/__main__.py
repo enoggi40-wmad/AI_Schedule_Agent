@@ -3,5 +3,9 @@ import os
 
 import uvicorn
 
+from api import backup
+
 if __name__ == '__main__':
-    uvicorn.run('api.main:app', host='127.0.0.1', port=int(os.environ.get('TODO_AGENT_API_PORT', '8600')), workers=1)
+    backup.start()
+    uvicorn.run('api.main:app', host='127.0.0.1', port=int(os.environ.get('TODO_AGENT_API_PORT', '8600')), workers=1,
+                access_log=False)  # a refused visitor is not an error, and the window stays readable

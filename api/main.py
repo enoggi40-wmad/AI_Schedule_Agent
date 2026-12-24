@@ -1,6 +1,7 @@
 """The beta's web API. Start it with Start_Api.bat (or python -m api) and try it at http://127.0.0.1:8600/docs.
 
-Every call except /health and POST /devices needs the device token: Authorization: Bearer <token>.
+Every call except /health, POST /redeem and /kakao/ready, start and finish (for a browser that lost its connection)
+needs the token of a connected browser: Authorization: Bearer <token>.
 Endpoints are plain def functions: FastAPI runs each in a worker thread, and the device is made active inside that
 same thread (one set in a dependency would be lost, because a dependency runs in a copy of the context).
 Place names and sentences travel in the request body, not in the address, so they do not end up in access logs.
@@ -17,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.readers import AgentError
-from api import chat, devices, runtime, screens
-from services import places, speech
+from api import access, chat, devices, kakao, runtime, screens
+from services import diary, places, speech
 from services.plain_text import plain
 
 
@@ -32,13 +33,21 @@ async def lifespan(_app):
 app = FastAPI(title='AI 일정 베타 API', version='0.1', lifespan=lifespan)
 # Only this computer for now: also stops another website from reaching the API under its own name.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
-_bearer = HTTPBearer(auto_error=False, description='POST /devices가 준 token')
+_bearer = HTTPBearer(auto_error=False, description='POST /redeem이 준 token')
 
 
 def current_device(sent: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> devices.Device:
-    return devices.get(sent.credentials if sent else None)
+    return current_browser(sent)[0]
 
 
+def current_browser(sent: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]):
+    """The device, and which of its browsers is asking."""
+    device, connection = devices.find(sent.credentials if sent else None)
+    access.requests.count(device.store.folder.name)
+    return device, connection
+
+
+Browser = Annotated[tuple[devices.Device, int], Depends(current_browser)]
 Current = Annotated[devices.Device, Depends(current_device)]
 
 
@@ -56,6 +65,21 @@ async def _full(_request, _exc):
     return _error(403, '지금은 새 기기를 더 받을 수 없어요.')
 
 
+@app.exception_handler(access.BadInvite)
+async def _bad_invite(_request, _exc):
+    return _error(403, '쓸 수 없는 초대 링크예요. 이미 썼거나 시간이 지났을 수 있어요. 새 링크를 받아 주세요.')
+
+
+@app.exception_handler(access.TooOften)
+async def _too_often(_request, _exc):
+    return _error(429, '너무 자주 요청했어요. 잠시 뒤 다시 해 주세요.', **{'Retry-After': '60'})
+
+
+@app.exception_handler(kakao.Off)
+async def _no_kakao(_request, _exc):
+    return _error(404, '카카오 연결은 아직 준비되지 않았어요.')
+
+
 @app.exception_handler(devices.DeviceBusy)
 async def _device_busy(_request, _exc):
     return _error(409, '앞의 요청을 아직 처리하고 있어요. 잠시 뒤 다시 해 주세요.')
@@ -70,6 +94,11 @@ async def _server_busy(_request, _exc):
 @app.exception_handler(screens.Changed)
 async def _changed(_request, _exc):
     return _error(409, '그 사이 내용이 바뀌었어요. 지금 내용을 다시 확인해 주세요.')
+
+
+@app.exception_handler(diary.Conflict)
+async def _page_changed(_request, _exc):
+    return _error(409, '다른 창에서 이 페이지를 바꿨어요.')
 
 
 @app.exception_handler(AgentError)
@@ -193,6 +222,74 @@ class TravelIn(Body):
     minutes: int = Field(ge=0, le=1440, description='0이면 지워요')
 
 
+Part = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]  # of the page's width or height
+Turn = Annotated[float, Field(ge=-180, le=180, allow_inf_nan=False)]
+ItemId = Annotated[str, Field(pattern=r'^[a-z0-9]{1,16}$')]
+
+
+class StickerItem(Body):
+    kind: Literal['sticker']
+    id: ItemId
+    name: str = Field(pattern=r'^[a-z0-9-]{1,40}$')
+    x: Part
+    y: Part
+    w: float = Field(ge=0.05, le=1.5, allow_inf_nan=False)
+    r: Turn = 0
+
+
+class TextItem(Body):
+    kind: Literal['text']
+    id: ItemId
+    text: str = Field(min_length=1, max_length=300)
+    color: str = Field(pattern=r'^#[0-9a-f]{6}$')
+    x: Part
+    y: Part
+    size: float = Field(ge=0.02, le=0.3, allow_inf_nan=False)
+    r: Turn = 0
+
+
+class EventItem(Body):
+    """Where one line of the day's schedule sits on the page. Its words always come from the schedule itself."""
+    kind: Literal['event']
+    id: str = Field(pattern=r'^[st][0-9]{1,15}$')
+    x: Part
+    y: Part
+    w: float = Field(ge=0.2, le=0.95, allow_inf_nan=False)
+    r: Turn = 0
+    look: Literal['memo', 'tape', 'bubble', 'text'] = 'memo'
+    color: str = Field('', pattern=r'^(#[0-9a-f]{6})?$', description='비우면 분류 색')
+    hidden: bool = Field(False, description='페이지에서만 떼어 둠. 일정은 그대로예요')
+
+
+class Stroke(Body):
+    """One line of a drawing. p: x1, y1, x2, y2, … in 1/2000 of the drawing's width."""
+    c: str = Field(pattern=r'^#[0-9a-f]{6}$')
+    t: int = Field(ge=1, le=2500, description='굵기')
+    m: bool = Field(False, description='형광펜')
+    p: list[Annotated[int, Field(ge=-100, le=20_000)]] = Field(min_length=2, max_length=1200)
+
+
+class DrawingItem(Body):
+    kind: Literal['drawing']
+    id: ItemId
+    x: Part
+    y: Part
+    w: float = Field(ge=0.01, le=2, allow_inf_nan=False)
+    a: float = Field(ge=0.1, le=10, allow_inf_nan=False, description='높이 / 너비')
+    r: Turn = 0
+    strokes: list[Stroke] = Field(min_length=1, max_length=400)
+
+
+class PageIn(Body):
+    background: str = Field(max_length=40)
+    items: list[Annotated[StickerItem | TextItem | EventItem | DrawingItem, Field(discriminator='kind')]] = Field(max_length=140)
+
+
+class DiaryIn(Body):
+    version: int = Field(ge=0, description='마지막으로 읽은 version. 새 페이지는 0')
+    page: PageIn
+
+
 def _run(device, work, *args):
     with device.active():
         try:
@@ -208,10 +305,112 @@ def health():
     return {'ok': True}
 
 
-@app.post('/devices', status_code=201, tags=['기기'])
-def new_device():
-    """새 기기를 만들어요. token은 이때 한 번만 보여 줘요."""
-    return JSONResponse({'token': devices.create()}, 201, headers={'Cache-Control': 'no-store'})
+class RedeemIn(Body):
+    code: str = Field(max_length=100)
+    name: str = Field('브라우저', min_length=1, max_length=40)
+    address: str = Field('', max_length=60, description='화면 서버가 본 접속 주소. 틀린 코드를 세는 데만 써요')
+
+
+@app.post('/redeem', status_code=201, tags=['기기'])
+def redeem(body: RedeemIn):
+    """초대 코드를 token으로 바꿔요. 코드는 한 번만 쓸 수 있고, token은 이때 한 번만 보여 줘요."""
+    return JSONResponse({'token': access.redeem(body.code, body.name, body.address)}, 201, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/me', tags=['기기'])
+def me(_browser: Browser):
+    return {'ok': True}
+
+
+@app.post('/invites', status_code=201, tags=['기기'])
+def phone_invite(browser: Browser):
+    """같은 일정에 다른 기기를 연결하는 코드. 10분 안에 한 번만 쓸 수 있고, 새로 만들면 전 코드는 못 써요."""
+    code = access.invite(browser[0].store.folder.name)
+    return JSONResponse({'code': code, 'seconds': access.PHONE_SECONDS}, 201, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/connections', tags=['기기'])
+def connections(browser: Browser):
+    return {'connections': access.connections(browser[0].store.folder.name, browser[1])}
+
+
+@app.delete('/connections/{connection_id}', tags=['기기'])
+def disconnect(connection_id: int, browser: Browser):
+    if connection_id == browser[1]:
+        raise HTTPException(400, '지금 쓰는 기기는 여기서 끊을 수 없어요.')
+    return _run(browser[0], lambda: access.disconnect(browser[0].store.folder.name, connection_id) or {'ok': True})
+
+
+def maybe_browser(sent: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]):
+    """(folder, connection id), or None for a browser that is not connected."""
+    try:
+        device, connection = current_browser(sent)
+    except devices.UnknownDevice:
+        return None
+    return device.store.folder.name, connection
+
+
+Maybe = Annotated[tuple[str, int] | None, Depends(maybe_browser)]
+
+
+class KakaoStart(Body):
+    find: bool = Field(False, description='연결이 끊긴 브라우저에서 내 일정을 찾을 때 true')
+    address: str = Field('', max_length=60)
+
+
+class KakaoChange(Body):
+    nonce: str = Field('', max_length=200)
+    name: str = Field('브라우저', min_length=1, max_length=40)
+
+
+class KakaoFinish(KakaoChange):
+    state: str = Field('', max_length=200)
+    code: str = Field('', max_length=2000)
+    error: str = Field('', max_length=200)
+
+
+def _secret(**content):
+    return JSONResponse(content, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/kakao/ready', tags=['카카오'])
+def kakao_ready():
+    return {'on': kakao.ready()}
+
+
+@app.get('/kakao', tags=['카카오'])
+def kakao_state(browser: Browser):
+    return {'on': kakao.ready(), 'since': kakao.since(browser[0].store.folder.name)}
+
+
+@app.post('/kakao/start', tags=['카카오'])
+def kakao_start(body: KakaoStart, browser: Maybe):
+    if not browser and not body.find:
+        raise devices.UnknownDevice
+    url, nonce = kakao.start(body.address, None if body.find else browser)
+    return _secret(url=url, nonce=nonce)
+
+
+@app.post('/kakao/finish', tags=['카카오'])
+def kakao_finish(body: KakaoFinish, browser: Maybe):
+    result, token = kakao.finish(body.state, body.nonce, body.code, body.error, body.name, browser)
+    return _secret(result=result, token=token)
+
+
+@app.post('/kakao/change', tags=['카카오'])
+def kakao_change(body: KakaoChange, browser: Browser):
+    """카카오 계정에 연결된 다른 일정으로 이 브라우저를 바꿔요. 지금 일정은 지우지 않아요."""
+    token = kakao.change(body.nonce, body.name, (browser[0].store.folder.name, browser[1]))
+    if not token:
+        raise HTTPException(409, '시간이 지났어요. [카카오 연결하기]를 다시 눌러 주세요.')
+    return _secret(token=token)
+
+
+@app.delete('/kakao', tags=['카카오'])
+def kakao_unlink(browser: Browser):
+    """카카오 연결만 풀어요. 일정은 그대로예요."""
+    kakao.unlink(browser[0].store.folder.name)
+    return {'ok': True}
 
 
 @app.post('/chat', tags=['채팅'])
@@ -219,6 +418,7 @@ def chat_turn(body: ChatIn, device: Current):
     """문장 하나를 보내요. 승인은 '응', 취소는 '취소', 되돌리기는 '되돌려줘'예요."""
     if not body.text.strip() and not body.form_value:
         raise HTTPException(400, '내용을 적어 주세요.')
+    access.talk(device)
     with runtime.chat_turn(), device.active(wait=2):
         return chat.turn(device, body.text, turn_id=body.turn_id, form_value=body.form_value, shown_day=body.shown_day)
 
@@ -255,6 +455,27 @@ def calendar(device: Current, start: str, end: str):
 @app.get('/calendar/{day}', tags=['화면'])
 def calendar_day(device: Current, day: str):
     return _run(device, screens.calendar_day, day)
+
+
+@app.get('/diary', tags=['다이어리'])
+def diary_marks(device: Current, start: str, end: str):
+    return _run(device, diary.marks, start, end)
+
+
+@app.get('/diary/catalog', tags=['다이어리'])
+def diary_catalog(_device: Current):
+    return diary.catalog()
+
+
+@app.get('/diary/{day}', tags=['다이어리'])
+def diary_page(device: Current, day: str):
+    return _run(device, diary.read, day)
+
+
+@app.put('/diary/{day}', tags=['다이어리'])
+def diary_save(day: str, body: DiaryIn, device: Current):
+    """페이지 하나를 통째로 저장해요. 그 사이 다른 창에서 저장했으면 409예요. 일정은 바뀌지 않아요."""
+    return _run(device, diary.save, day, body.version, body.page.model_dump())
 
 
 @app.get('/quest', tags=['화면'])
@@ -337,9 +558,10 @@ MAX_AUDIO = 1_500_000  # a minute of speech is about 250 KB
 
 
 @app.post('/speech', tags=['AI 채팅'])
-async def speech_to_text(request: Request, _device: Current):
+async def speech_to_text(request: Request, device: Current):
     """The text of a recording (the raw bytes as the body). Nothing is saved, and nothing is sent to the chat:
     the user checks the text first."""
+    access.voice(device)
     audio = bytearray()
     async for chunk in request.stream():
         audio += chunk

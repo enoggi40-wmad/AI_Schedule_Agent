@@ -1,7 +1,7 @@
-"""Devices of the beta: a long random token for each, and behind it one folder, one DB, one lock, one chat memory.
+"""Users of the beta: one folder, one DB, one lock and one chat memory each, shared by all browsers connected to it.
 
-The token is the only key to the data, so it is shown once and never stored: the folder is named after its
-SHA-256. What a client sends is checked for its form and hashed; it never becomes part of a path itself.
+Which token belongs to which folder is in access.py. What a client sends is checked for its form and hashed; it never
+becomes part of a path itself.
 """
 from contextlib import contextmanager
 import hashlib
@@ -13,6 +13,7 @@ import threading
 from config import DATA_DIR
 from database import connection, device_scope
 from agent.actions import AgentContextV26
+from services import diary
 
 ROOT = DATA_DIR / 'devices'
 MAX_DEVICES = int(os.environ.get('TODO_AGENT_MAX_DEVICES', '50'))
@@ -64,39 +65,58 @@ class Device:
             self.store.lock.release()
 
 
+def digest(secret):
+    return hashlib.sha256(secret.encode('ascii')).hexdigest()
+
+
+def folders():
+    return [entry for entry in ROOT.iterdir() if entry.is_dir()] if ROOT.is_dir() else []
+
+
 def _folder(token):
-    return ROOT / hashlib.sha256(token.encode('ascii')).hexdigest()
+    return ROOT / access.folder_of(token)[0]
 
 
 def create():
-    """A new device with an empty database. Returns its token, which cannot be shown again."""
+    """A new user with an empty database. Returns the name of its folder."""
     with _lock:
         ROOT.mkdir(parents=True, exist_ok=True)
-        if sum(1 for _ in ROOT.iterdir()) >= MAX_DEVICES:
+        if len(folders()) >= MAX_DEVICES:
             raise TooManyDevices
-        token = secrets.token_urlsafe(32)
-        folder = _folder(token)
+        folder = ROOT / secrets.token_hex(32)
         folder.mkdir()
         device_scope.connect(folder / 'todo.db', create=True).close()
         device = Device(folder)
         with device.active():
             connection._initialize_schema()
+            for statement in diary.SCHEMA:
+                device.store.db.execute(statement)
+            device.store.db.commit()
         _open[folder.name] = device
-    return token
+    return folder.name
 
 
-def get(token):
-    """The device of a token; UnknownDevice for anything the server did not issue."""
+def find(token):
+    """The device of a token and the id of this browser's connection; UnknownDevice for anything the server did not issue."""
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise UnknownDevice
-    folder = _folder(token)
+    found = access.folder_of(token)
+    if found is None:
+        raise UnknownDevice
+    folder = ROOT / found[0]
     with _lock:
         device = _open.get(folder.name)
         if device is None:
             if not (folder / 'todo.db').is_file():
                 raise UnknownDevice
-            device = _open[folder.name] = Device(folder)
-        return device
+            device = Device(folder)
+            diary.prepare(device.store)  # a device from before the diary
+            _open[folder.name] = device
+        return device, found[1]
+
+
+def get(token):
+    return find(token)[0]
 
 
 def close_all():
@@ -105,3 +125,6 @@ def close_all():
             with device.store.lock:
                 device.store.db.close()
         _open.clear()
+
+
+from api import access  # noqa: E402  (access needs this module)

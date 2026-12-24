@@ -95,9 +95,9 @@ function Sheet({ shownDay, onClose }: Props) {
   }, setError);
   const idle = !waiting && controls;
   return (
-    <section className="chat" role="dialog" aria-label="AI로 일정 관리" onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}>
+    <section className="chat" role="dialog" aria-label="하루랑 대화하기" onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}>
       <div className="bar">
-        <h2>AI</h2>
+        <h2>하루</h2>
         <button className="plain" disabled={waiting} onClick={() => void api<ChatState>('/chat/reset', 'POST').then(
           (state) => { setLog([]); setControls(state); setError(''); }, (problem) => setError(words(problem)))}>새 채팅</button>
         <button className="icon" aria-label="닫기" onClick={onClose}>✕</button>
@@ -105,7 +105,7 @@ function Sheet({ shownDay, onClose }: Props) {
       <div className="log" aria-live="polite">
         {log.length === 0 && !waiting && (
           <div className="stack">
-            <p className="muted">평소 말투로 말하면 돼요. 작은 변경은 바로 저장하고 되돌릴 수 있어요.</p>
+            <p className="muted">안녕하세요, 일정을 관리하는 AI 하루예요. 평소 말투로 말하면 돼요. 작은 변경은 바로 저장하고 되돌릴 수 있어요.</p>
             {EXAMPLES.map((example) => <button key={example} onClick={() => void say(example)}>{example}</button>)}
           </div>
         )}
@@ -142,7 +142,7 @@ function Sheet({ shownDay, onClose }: Props) {
       <form className="compose" onSubmit={(event) => { event.preventDefault(); submit(); }}>
         <button type="button" className={voice.state === 'recording' ? 'icon mic on' : 'icon mic'} disabled={voice.state === 'reading'}
           aria-label={voice.state === 'recording' ? '말하기 끝내기' : '말로 입력하기'} onClick={voice.toggle} />
-        <textarea ref={input} rows={1} maxLength={1000} value={text} placeholder="AI로 일정을 관리해 보세요" aria-label="AI에게 할 말"
+        <textarea ref={input} rows={1} maxLength={1000} value={text} placeholder="하루에게 말해 보세요" aria-label="하루에게 할 말"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             // Enter also finishes a Korean letter being typed; only a real Enter sends.

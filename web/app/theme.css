@@ -1,37 +1,65 @@
 /* 디자인을 바꾸는 파일은 여기 하나예요. 색, 글꼴, 모서리, 그림 주소가 모두 있어요. 설명: web/DESIGN.md */
+@import './fonts/title.css';
+
 :root {
   /* 바탕 */
-  --bg: #14161c;
-  --card: #1e222b;
-  --card-2: #262b36;
-  --line: #2e3442;
-  --shade: rgba(0, 0, 0, .55);
+  --bg: #fefcee;
+  --card: #fffefa;
+  --card-2: #fbf2e7;
+  --floor: #dbc1a8;
+  --shade: rgba(74, 56, 34, .3);
+  /* 선: 카드와 버튼 둘레의 진한 선, 안쪽의 연한 선 */
+  --line: #2b231b;
+  --line-soft: #dbc1a8;
+  --line-width: 1.5px;
   /* 글자 */
-  --text: #e6e9f0;
-  --muted: #9aa2b2;
-  /* 강조 */
-  --accent: #8aa8ff;
-  --on-accent: #14161c;
-  --good: #5fd39a;
-  --warn: #e0a64a;
-  --danger: #ff8f7a;
-  --bubble-me: #2a3550;
+  --text: #2b231b;
+  --muted: #75624a;
+  /* 강조: 글자와 테두리 */
+  --accent: #7d5f3c;
+  --on-accent: #fffefa;
+  /* 주요 버튼 */
+  --button: #b4dbf9;
+  --on-button: #1d1813;
+  /* 아래 메뉴 */
+  --menu: #846c50;
+  --on-menu: #fffefa;
+  --menu-picked: #6b563d;
+  --good: #2f7a51;
+  --warn: #95590a;
+  --danger: #b43a2a;
+  --bubble-me: #ccedd6;
   /* 분류 색: 공부, 진로·일, 사람·관계, 생활 */
-  --study: #6ea8fe;
-  --career: #f4a259;
-  --people: #e58fb8;
-  --life: #6cc28a;
-  --etc: #9aa0aa;
-  /* 글꼴 */
-  --font: 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  --study: #5fa3dc;
+  --career: #ec9a4b;
+  --people: #ea8fa6;
+  --life: #63b98d;
+  --etc: #a1978a;
+  /* 글꼴: 제목은 손글씨, 일정과 본문은 읽기 쉬운 글꼴 */
+  --font-title: 'Title', var(--font);
+  --font: 'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
   --size: 16px;
   --size-small: 14px;
-  --size-title: 24px;
-  /* 모서리 */
-  --round: 16px;
-  --round-small: 10px;
+  --size-title: 25px;
+  /* 모서리: 손으로 그린 것처럼 네 귀가 조금씩 달라요 */
+  --round: 18px;
+  --round-box: 16px 21px 15px 22px / 21px 15px 22px 16px;
+  --round-small: 10px 14px 9px 15px / 14px 9px 15px 10px;
   /* 그림 */
+  --image-ribbon: url('/images/ribbon.webp');
   --image-ai: url('/images/ai-button.svg');
   --image-mic: url('/images/mic.svg');
-  --image-empty: url('/images/empty.svg');
+  --image-empty: url('/images/app-icon.webp');
+  --image-settings: url('/images/settings.webp');
+  /* '오늘의 하루' 화면 위의 방. 가운데가 방이고, 넓은 화면을 위해 양옆으로 벽과 바닥이 이어져 있어요. */
+  --image-room: url('/images/room.webp');
+  --room-height: clamp(168px, 100dvh - 362px, 340px);
+  /* 고양이 자리: 그림이 오면 none 대신 url('/images/cat.png')처럼 적어요. 방 높이를 100%로 본 크기와 바닥에서의 높이예요. */
+  --image-cat: none;
+  --cat-height: 62%;
+  --cat-bottom: 9%;
+  /* 다이어리 일정 스티커의 모양. 색은 앱이 칠하니 모양(투명하지 않은 부분)만 쓰여요. */
+  --shape-memo: url('/images/events/memo.svg');
+  --shape-tape: url('/images/events/tape.svg');
+  --shape-bubble: url('/images/events/bubble.svg');
 }

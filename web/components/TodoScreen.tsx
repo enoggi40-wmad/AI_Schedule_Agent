@@ -10,8 +10,8 @@ export function TodoScreen() {
   const { data, error, again } = useData<Quest>('/quest');
   const [showDone, setShowDone] = useState(false);
   const { openGuide } = useStore();
-  if (!data) return <main><h1>할 일</h1><Waiting error={error} again={again} /></main>;
-  if (!data.todos.length) return <main><h1>할 일</h1><Start line="할 일이 생기면 여기에서 한눈에 볼 수 있어요." /><PlaceList /></main>;
+  if (!data) return <main><header><h1>할 일</h1></header><Waiting error={error} again={again} /></main>;
+  if (!data.todos.length) return <main><header><h1>할 일</h1></header><Start line="할 일이 생기면 여기에서 한눈에 볼 수 있어요." /><PlaceList /></main>;
   const left = data.todos.filter((todo) => todo.progress !== '완료');
   const done = data.todos.filter((todo) => todo.progress === '완료');
   const urgent = data.urgent.flatMap(({ todo_id, tag }) => left.filter((todo) => todo.id === todo_id).map((todo) => ({ todo, tag })));
@@ -21,7 +21,7 @@ export function TodoScreen() {
   );
   return (
     <main>
-      <h1>할 일</h1>
+      <header><h1>할 일</h1></header>
       <p className="muted">남은 할 일 {data.left}개</p>
       {urgent.length > 0 && <h2>급한 일</h2>}
       {urgent.map(({ todo, tag }) => card(todo, tag))}

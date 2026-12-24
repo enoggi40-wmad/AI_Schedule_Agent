@@ -1,0 +1,14 @@
+[
+  {"id": "star", "name": "별", "file": "star.svg"},
+  {"id": "heart", "name": "하트", "file": "heart.svg"},
+  {"id": "sun", "name": "해", "file": "sun.svg"},
+  {"id": "cloud", "name": "구름", "file": "cloud.svg"},
+  {"id": "moon", "name": "달", "file": "moon.svg"},
+  {"id": "flower", "name": "꽃", "file": "flower.svg"},
+  {"id": "sprout", "name": "새싹", "file": "sprout.svg"},
+  {"id": "coffee", "name": "커피", "file": "coffee.svg"},
+  {"id": "book", "name": "책", "file": "book.svg"},
+  {"id": "pencil", "name": "연필", "file": "pencil.svg"},
+  {"id": "tape", "name": "마스킹 테이프", "file": "tape.svg"},
+  {"id": "done", "name": "참 잘했어요", "file": "done.svg"}
+]

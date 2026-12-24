@@ -13,25 +13,56 @@ export function Start({ line }: { line: string }) {
     <section className="box on empty">
       <h2>아직 일정이 없어요</h2>
       <p className="muted">{line}</p>
-      <button className="main" onClick={openChat}>AI에게 첫 일정 말하기</button>
+      <button className="main" onClick={openChat}>하루에게 첫 일정 말하기</button>
       <button className="plain" onClick={openGuide}>사용법 보기</button>
     </section>
   );
 }
 
-const times = (sessions: Session[]) => sessions.map((s) => s.interval).join(', ');
+export const times = (sessions: Session[]) => sessions.map((s) => s.interval).join(', ');
+
+/** The day's schedule that is left; for today with what is next and what to do first. */
+export function DayList({ data, isToday }: { data: Day; isToday: boolean }) {
+  const left = data.cards.filter((card) => card.todo.progress !== '완료');
+  const now = isToday ? nextUp(data, left) : null;
+  // The one to-do of the card above is not repeated as the only thing to do first.
+  const first = data.first.length === 1 && data.first[0].todo_id === now?.card.todo.id ? [] : data.first;
+  // The '지금' line goes before the first card that is still ahead.
+  const ahead = isToday ? left.findIndex((card) => card.sessions.every((s) => s.done || untilSession(data.now, s).start > 0)) : -1;
+  return (
+    <>
+      {data.date >= today() && <OverlapAlert cards={data.cards} pairs={data.overlaps} />}
+      {isToday && <NowCard now={now} any={data.cards.length > 0} />}
+      {isToday && (first.length > 0 || data.first_empty) && (
+        <section className="box">
+          <h2>오늘의 퀘스트</h2>
+          {first.length > 0 ? (
+            <ol className="first">{first.map((item, n) => (
+              <li key={item.todo_id}><b>{n + 1}</b><div>{item.title}<br /><small>{item.reason}</small></div></li>
+            ))}</ol>
+          ) : <p className="muted">{data.first_empty}</p>}
+        </section>
+      )}
+      {left.length > 0 && <h2>{isToday ? '남은 일정' : '일정'}</h2>}
+      {left.map((card, n) => (
+        <Fragment key={card.todo.id}>
+          {n === ahead && n > 0 && <small style={{ color: 'var(--accent)', textAlign: 'center' }}>지금 {data.now.slice(11, 16)}</small>}
+          {card.travel_notes.map((note) => <p key={note} className="gap-note">🚶 {note}</p>)}
+          <TodoCard todo={card.todo} sessions={card.sessions.filter((s) => !s.done)} when={times(card.sessions)} scope="session" lastDay={card.last_day} />
+        </Fragment>
+      ))}
+      {left.length > 0 && <PressHint />}
+      {left.length === 0 && (data.cards.length > 0 ? <p className="muted">이 날짜의 일정을 모두 끝냈어요.</p>
+        : !isToday && <p className="muted">이 날짜에 잡힌 일정이 없어요.</p>)}
+    </>
+  );
+}
 
 export function DayScreen({ day, setDay }: { day: string; setDay: (day: string) => void }) {
   const { data, error, again } = useData<Day>(`/today?day=${day}`);
   const [showDone, setShowDone] = useState(false);
   const isToday = day === today();
-  const left = data?.cards.filter((card) => card.todo.progress !== '완료') ?? [];
   const done = data?.cards.filter((card) => card.todo.progress === '완료') ?? [];
-  const now = isToday && data ? nextUp(data, left) : null;
-  // The one to-do of the card above is not repeated as the only thing to do first.
-  const first = data?.first.length === 1 && data.first[0].todo_id === now?.card.todo.id ? [] : data?.first ?? [];
-  // The '지금' line goes before the first card that is still ahead.
-  const ahead = isToday && data ? left.findIndex((card) => card.sessions.every((s) => s.done || untilSession(data.now, s).start > 0)) : -1;
   return (
     <main>
       <header className="row">
@@ -41,32 +72,10 @@ export function DayScreen({ day, setDay }: { day: string; setDay: (day: string) 
       </header>
       {!isToday && <button className="plain" onClick={() => setDay(today())}>오늘로 돌아가기</button>}
       {!data ? <Waiting error={error} again={again} /> : !data.has_todos ? (
-        <Start line="“내일 오후 3시에 교수님 면담 추가해줘”처럼 말하면 AI가 일정으로 넣어 줘요." />
+        <Start line="“내일 오후 3시에 교수님 면담 추가해줘”처럼 말하면 하루가 일정으로 넣어 줘요." />
       ) : (
         <>
-          {day >= today() && <OverlapAlert cards={data.cards} pairs={data.overlaps} />}
-          {isToday && <NowCard now={now} any={data.cards.length > 0} />}
-          {isToday && (first.length > 0 || data.first_empty) && (
-            <section className="box">
-              <h2>먼저 할 일</h2>
-              {first.length > 0 ? (
-                <ol className="first">{first.map((item, n) => (
-                  <li key={item.todo_id}><b>{n + 1}</b><div>{item.title}<br /><small>{item.reason}</small></div></li>
-                ))}</ol>
-              ) : <p className="muted">{data.first_empty}</p>}
-            </section>
-          )}
-          {left.length > 0 && <h2>{isToday ? '남은 일정' : '일정'}</h2>}
-          {left.map((card, n) => (
-            <Fragment key={card.todo.id}>
-              {n === ahead && n > 0 && <small style={{ color: 'var(--accent)', textAlign: 'center' }}>지금 {data.now.slice(11, 16)}</small>}
-              {card.travel_notes.map((note) => <p key={note} className="gap-note">🚶 {note}</p>)}
-              <TodoCard todo={card.todo} sessions={card.sessions.filter((s) => !s.done)} when={times(card.sessions)} scope="session" lastDay={card.last_day} />
-            </Fragment>
-          ))}
-          {left.length > 0 && <PressHint />}
-          {left.length === 0 && (done.length > 0 ? <p className="muted">이 날짜의 일정을 모두 끝냈어요.</p>
-            : !isToday && <p className="muted">이 날짜에 잡힌 일정이 없어요.</p>)}
+          <DayList data={data} isToday={isToday} />
           {done.length > 0 && (
             <>
               <button className="fold" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>{showDone ? '▾' : '▸'} 완료 {done.length}개</button>

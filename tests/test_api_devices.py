@@ -3,15 +3,22 @@
 실행: .venv-api\\Scripts\\python.exe tests\\test_api_devices.py
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
+import hashlib
+import http.client
 import io
+import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -29,7 +36,8 @@ def _recorded(path, *args, **options):
 
 sqlite3.connect = _recorded
 
-from api import devices, main, runtime  # noqa: E402
+from api import access, backup, devices, kakao, main, runtime, set_kakao  # noqa: E402
+from tests import fake_kakao  # noqa: E402
 from agent import controller, understand  # noqa: E402
 from config import DB_PATH  # noqa: E402
 from database import device_scope  # noqa: E402
@@ -60,7 +68,7 @@ offline()
 class Phone:
     def __init__(self, client, token=None):
         self.client = client
-        self.token = token or client.post('/devices').json()['token']
+        self.token = token or client.post('/redeem', json={'code': access.invite()}).json()['token']
 
     def call(self, method, path, body=None, status=200):
         r = self.client.request(method, path, json=body, headers={'Authorization': f'Bearer {self.token}'})
@@ -359,7 +367,7 @@ def no_device_no_db(_client):
         except device_scope.NoDeviceError:
             continue
         raise AssertionError('the DB was reachable without a device')
-    device, seen = devices.get(devices.create()), []
+    device, seen = devices.get(access.redeem(access.invite(), 'x')), []
 
     def bare():
         try:
@@ -392,33 +400,466 @@ def nothing_written_down(client):
     assert len(logs) == 1 and '비밀문장' not in logs[0].read_text(encoding='utf-8'), logs
 
 
-def device_limit(client):
-    old, devices.MAX_DEVICES = devices.MAX_DEVICES, len(list(devices.ROOT.iterdir()))
+def diary_pages(client):
+    mine, other = pair(client)
+    mine.call('POST', '/todos', {'title': '독서', 'date': DAY, 'start_time': '20:00', 'minutes': 60})
+    before = mine.call('GET', f'/calendar/{DAY}')
+    page = mine.call('GET', f'/diary/{DAY}')
+    assert page['version'] == 0 and page['page'] is None and [s['title'] for s in page['schedule']] == ['독서'], page
+    assert len(mine.call('GET', '/diary/catalog')['stickers']) >= 12
+    star = {'kind': 'sticker', 'id': 'a1', 'name': 'star', 'x': .5, 'y': .5, 'w': .2, 'r': -30.0}
+    text = {'kind': 'text', 'id': 'a2', 'text': '<b>좋은 날</b>\n둘째 줄', 'color': '#33353d', 'x': .2, 'y': .8, 'size': .05, 'r': 0.0}
+    event = {'kind': 'event', 'id': page['schedule'][0]['id'], 'x': .3, 'y': .2, 'w': .46, 'r': 10.0, 'look': 'tape', 'color': '', 'hidden': False}
+
+    def put(version, items=(star, text, event), status=200, phone=mine, **more):
+        return phone.call('PUT', f'/diary/{DAY}', {'version': version, 'page': {
+            'background': 'grid', 'items': list(items)} | more}, status)
+    assert put(0)['version'] == 1
+    assert mine.call('GET', f'/diary/{DAY}')['page'] == {'background': 'grid', 'items': [star, text, event]}
+    assert put(0)['version'] == 1  # the same page again: the first answer was lost
+    put(0, [star], 409)
+    assert put(1, [text, star])['version'] == 2  # order is what lies on top
+    put(1, [star], 409)
+    assert len(mine.call('GET', f'/diary/{DAY}')['page']['items']) == 2
+    # never another device's page, and the schedule is as it was
+    assert other.call('GET', f'/diary/{DAY}')['page'] is None and other.call('GET', f'/diary?start={DAY}&end={DAY}') == {'days': []}
+    assert put(0, [star], phone=other)['version'] == 1 and len(mine.call('GET', f'/diary/{DAY}')['page']['items']) == 2
+    assert mine.call('GET', f'/calendar/{DAY}') == before
+    assert mine.call('GET', f'/diary?start={DAY}&end={DAY}') == {'days': [{'day': DAY, 'sticker': 'star'}]}
+    # what may not be saved
+    for bad in (star | {'x': 1.2}, star | {'w': 9}, star | {'r': 300}, star | {'name': '../x'}, star | {'onclick': 'x'},
+                text | {'text': 'x' * 301}, text | {'color': 'red'}, text | {'size': 0}, star | {'kind': 'html'},
+                event | {'id': 'x1'}, event | {'look': 'x'}, event | {'color': 'red'}, event | {'title': '다른 제목'}):
+        put(2, [bad], 422)
+    put(2, [star | {'id': f'n{i}'} for i in range(141)], 422)
+    put(2, [star, star], 400)
+    put(2, [star | {'name': 'nothing'}], 400)
+    put(2, background='nothing', status=400)
+    mine.call('PUT', '/diary/2026-13-45', {'version': 0, 'page': {'background': 'grid', 'items': []}}, 400)
+    assert client.get(f'/diary/{DAY}').status_code == 401
+    put(2, [])
+    assert mine.call('GET', f'/diary?start={DAY}&end={DAY}') == {'days': []}
+    # drawings
+    line = {'c': '#e2574c', 't': 20, 'm': False, 'p': [0, 0, 1000, 500, 2000, 2667]}
+    drawing = {'kind': 'drawing', 'id': 'd1', 'x': .5, 'y': .5, 'w': 1.0, 'a': 1.33333, 'r': 0.0, 'strokes': [line, line | {'m': True, 'p': [5, 5]}]}
+    for bad in ({'c': 'red'}, {'t': 0}, {'t': 9999}, {'p': []}, {'p': [1.5, 2]}, {'p': [0, 99999]}, {'p': [1, 2] * 601}, {'x': 1}):
+        put(3, [drawing | {'strokes': [line | bad]}], 422)
+    for bad in ({'strokes': []}, {'strokes': [line] * 401}, {'a': 0}, {'w': 9}):
+        put(3, [drawing | bad], 422)
+    put(3, [drawing | {'strokes': [line | {'p': [1, 2, 3]}]}], 400)
+    put(3, [drawing | {'strokes': [line | {'p': [1, 2] * 600}] * 34}], 400)  # each line may be this long, not all together
+    assert put(3, [star, drawing])['version'] == 4
+    assert mine.call('GET', f'/diary/{DAY}')['page']['items'] == [star, drawing]
+    assert mine.call('GET', f'/calendar/{DAY}') == before and put(4, [])['version'] == 5
+    # a page of the first evening, with the old schedule box, still opens
+    db_ = _connect(devices._folder(mine.token) / 'todo.db')
+    with db_:
+        db_.execute("UPDATE diary_pages SET content=?", (json.dumps({'schedule': {'x': 0, 'y': 0, 'w': .5, 'look': 'dark'}, 'items': [star]}),))
+    db_.close()
+    assert mine.call('GET', f'/diary/{DAY}')['page'] == {'background': 'grid', 'items': [star]}
+    assert put(5)['version'] == 6
+    db_ = _connect(devices._folder(mine.token) / 'todo.db')
+    assert '"look": "dark"' in db_.execute('SELECT content FROM diary_pages').fetchone()[0]
+    db_.close()
+
+
+def activity_is_logged(client):
+    phone = Phone(client)
+    phone.call('POST', '/todos', {'title': '운동'})
+    todo, = phone.call('GET', '/todos')
+    db_ = _connect(devices._folder(phone.token) / 'todo.db')
+    kinds = lambda: [row[0] for row in db_.execute('SELECT kind FROM activity_log ORDER BY kind')]
+    phone.call('PATCH', f"/todos/{todo['id']}", {'progress': '완료'})
+    assert kinds() == ['done']
+    phone.call('POST', '/undo')
+    assert kinds() == []
+    phone.call('PATCH', f"/todos/{todo['id']}", {'progress': '완료'})
+    page = {'background': 'night', 'items': []}
+    phone.call('PUT', f'/diary/{DAY}', {'version': 0, 'page': page})
+    assert kinds() == ['diary', 'done']
+    db_.close()
+
+
+def old_device_gets_the_diary(client):
+    """A device from before the diary: copied first, tables added, nothing else changed."""
+    phone = Phone(client)
+    phone.call('POST', '/todos', {'title': '예전 일정', 'date': DAY, 'start_time': '10:00', 'minutes': 60})
+    folder = devices._folder(phone.token)
+    devices.close_all()
+    old = _connect(folder / 'todo.db')
+    old.executescript('DROP TRIGGER log_todo_done; DROP TRIGGER log_todo_reopened; DROP TABLE diary_pages; DROP TABLE activity_log;')
+    dump = list(old.iterdump())
+    old.close()
+    assert phone.call('GET', f'/diary/{DAY}')['schedule'][0]['title'] == '예전 일정'
+    for name, same in (('before-diary.db', True), ('todo.db', False)):
+        now = _connect(folder / name)
+        lines = list(now.iterdump())
+        now.close()
+        assert (lines == dump) if same else set(dump) <= set(lines), name
+    assert not (folder / 'before-diary.part').exists()
+
+
+def redeem(client, code, status=201, address=''):
+    r = client.post('/redeem', json={'code': code, 'name': '시험', 'address': address})
+    assert r.status_code == status, (r.status_code, r.text)
+    return r.json().get('token')
+
+
+def nobody_without_an_invite(client):
+    """Every address of the API, taken from the app itself, so a new one cannot be forgotten."""
+    checked = 0
+    for path, methods in main.app.openapi()['paths'].items():
+        for method in methods:
+            if (path, method) in {('/health', 'get'), ('/redeem', 'post'), ('/kakao/ready', 'get'), ('/kakao/finish', 'post')}:
+                continue
+            for token in (None, 'a' * 43):
+                r = client.request(method, path.replace('{day}', DAY).replace('{todo_id}', '1').replace('{session_id}', '1')
+                                   .replace('{connection_id}', '1').replace('{proposal_id}', 'x'),
+                                   json={} if method != 'get' else None, headers={'Authorization': f'Bearer {token}'} if token else {})
+                assert r.status_code == 401, (method, path, r.status_code)
+                checked += 1
+    assert checked > 50 and client.post('/devices').status_code == 404
+
+
+def invites(client):
+    mine = Phone(client)
+    code = mine.call('POST', '/invites', status=201)['code']
+    second = Phone(client, redeem(client, code))
+    redeem(client, code, 403)  # used
+    old = mine.call('POST', '/invites', status=201)['code']
+    new = mine.call('POST', '/invites', status=201)['code']
+    redeem(client, old, 403)  # only the newest link works
+    real, access.time.time = access.time.time, lambda: real() + access.PHONE_SECONDS + 1
     try:
-        assert client.post('/devices').status_code == 403
+        redeem(client, new, 403)  # too late
+    finally:
+        access.time.time = real
+    tester = access.invite(note='시험')
+    number = [one['id'] for one in access.open_invites() if one['note'] == '시험'][0]
+    assert access.revoke(number) and not access.revoke(number)
+    redeem(client, tester, 403)  # taken back
+    for guess in ('', 'x', 'a' * 32, '../' * 10, '한' * 32, code[:-1]):
+        redeem(client, guess, 403, address='guess')
+    assert client.post('/redeem', json={'code': ['x']}).status_code == 422
+    stored = (devices.ROOT / 'access.db').read_bytes()
+    assert not any(secret.encode() in stored for secret in (code, old, new, tester, mine.token, second.token))
+    # one code, many at once: one gets in
+    code = access.invite()
+    with ThreadPoolExecutor(8) as pool:
+        got = list(pool.map(lambda _: client.post('/redeem', json={'code': code, 'address': 'many'}).status_code, range(8)))
+    assert sorted(got) == [201] + [403] * 7, got
+
+
+def guessing_is_stopped(client):
+    for _ in range(10):
+        redeem(client, 'b' * 32, 403, address='1.2.3.4')
+    code = access.invite()
+    redeem(client, code, 429, address='1.2.3.4')
+    redeem(client, code, 201, address='1.2.3.5')  # others are not held up
+
+
+def too_many_requests(client):
+    phone, other = Phone(client), Phone(client)
+    folder = devices._folder(phone.token).name
+    for limit, call in ((access._talk[0], ('POST', '/chat', {'text': '안녕'})), (access.requests, ('GET', '/todos'))):
+        for _ in range(limit.most):
+            try:
+                limit.count(folder)
+            except access.TooOften:
+                break
+        phone.call(*call, status=429)
+        other.call(*call)
+
+
+def two_browsers_one_schedule(client):
+    laptop, tester = pair(client)
+    phone = Phone(client, redeem(client, laptop.call('POST', '/invites', status=201)['code']))
+    laptop.add('노트북에서', '10:00')
+    phone.add('폰에서', '12:00')
+    assert laptop.titles() == phone.titles() == ['노트북에서', '폰에서'] and tester.titles() == []
+    assert devices.get(laptop.token) is devices.get(phone.token), 'one lock for both'
+    page = lambda sticker: {'background': 'grid', 'items': [{'kind': 'sticker', 'id': 'a1', 'name': sticker, 'x': .5, 'y': .5, 'w': .2, 'r': 0.0}]}
+    laptop.call('PUT', f'/diary/{DAY}', {'version': 0, 'page': page('star')})
+    phone.call('PUT', f'/diary/{DAY}', {'version': 0, 'page': page('heart')}, 409)  # never overwritten unseen
+    phone.call('PUT', f'/diary/{DAY}', {'version': 1, 'page': page('heart')})
+    assert laptop.call('GET', f'/diary/{DAY}')['page'] == page('heart')
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: (phone if n % 2 else laptop).add(f'동시에 {n}', f'{14 + n // 2}:{30 * (n % 2):02}', minutes=30), range(8)))
+    assert len(laptop.titles()) == 10
+    # the list, and taking the phone off
+    listed = laptop.call('GET', '/connections')['connections']
+    assert [one['mine'] for one in listed] == [True, False] and listed[1]['name'] == '시험' and set(listed[0]) == {'id', 'name', 'mine', 'created', 'seen'}
+    laptop.call('DELETE', f"/connections/{listed[0]['id']}", status=400)
+    tester.call('DELETE', f"/connections/{listed[1]['id']}", status=404)  # not a stranger's
+    laptop.call('DELETE', f"/connections/{listed[1]['id']}")
+    phone.call('GET', '/todos', status=401)
+    assert len(laptop.titles()) == 10 and len(laptop.call('GET', '/connections')['connections']) == 1
+
+
+def old_browsers_stay(client):
+    """From before invites: a folder named after its token's hash, and no access.db yet."""
+    devices.close_all()
+    real, devices.ROOT = devices.ROOT, devices.ROOT / 'old' / 'devices'
+    try:
+        name = devices.create()
+        token = 'o' * 43
+        devices.close_all()
+        (devices.ROOT / name).rename(devices.ROOT / devices.digest(token))
+        old = Phone(client, token)
+        old.add('예전 일정', '10:00')
+        assert old.titles() == ['예전 일정'] and len(old.call('GET', '/connections')['connections']) == 1
+        Phone(client, 'p' * 43).call('GET', '/todos', status=401)
+        # once taken off it does not come back, also not after a restart
+        other = Phone(client, redeem(client, old.call('POST', '/invites', status=201)['code']))
+        other.call('DELETE', f"/connections/{old.call('GET', '/connections')['connections'][0]['id']}")
+        devices.close_all()
+        old.call('GET', '/todos', status=401)
+        assert other.titles() == ['예전 일정']
+    finally:
+        devices.close_all()
+        devices.ROOT = real
+
+
+def backup_and_restore(client):
+    phone = Phone(client)
+    phone.add('지키고 싶은 일정', '10:00')
+    target = devices.ROOT.parent / 'devices-backups'
+    (target / '2020-01-01_000000').mkdir(parents=True)
+    (target / '내 사진').mkdir()
+    done = backup.run(target)
+    assert backup.names(target) == [done.name] and (target / '내 사진').is_dir(), 'only old backups go'
+    assert (done / 'access.db').is_file()
+    folder = devices._folder(phone.token)
+    copied = _connect(done / folder.name / 'todo.db')
+    assert copied.execute('SELECT title FROM todo').fetchall() == [('지키고 싶은 일정',)]
+    copied.close()
+    todo, = phone.call('GET', '/todos')
+    phone.call('PATCH', f"/todos/{todo['id']}", {'title': '잘못 바꾼 제목'})
+    assert phone.titles() == ['잘못 바꾼 제목']
+    devices.close_all()
+    aside = backup.restore(done.name, target)
+    assert phone.titles() == ['지키고 싶은 일정'] and (aside / folder.name / 'todo.db').is_file()
+    try:
+        backup.restore('../devices', target)
+        raise AssertionError('a path was taken for a name')
+    except LookupError:
+        pass
+
+
+def device_limit(client):
+    old, devices.MAX_DEVICES = devices.MAX_DEVICES, len(devices.folders())
+    try:
+        code = access.invite()
+        assert client.post('/redeem', json={'code': code}).status_code == 403
+        devices.MAX_DEVICES += 1  # a full house does not use the invite up
+        assert client.post('/redeem', json={'code': code}).status_code == 201
     finally:
         devices.MAX_DEVICES = old
 
 
+class FakeKakao:
+    """Kakao as this server sees it, with made-up keys. to_kakao() is what a browser does there."""
+    def __enter__(self):
+        self.server = fake_kakao.serve()
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.old = kakao.KEYS, kakao.AUTH, kakao.API
+        kakao.KEYS = devices.ROOT.parent / 'kakao.json'
+        kakao.AUTH = kakao.API = f'http://127.0.0.1:{self.server.server_port}'
+        os.environ['BETA_PUBLIC_HOST'] = 'beta.example.test:10000'
+        set_kakao.save(on=True, rest_api_key=fake_kakao.KEY, client_secret=fake_kakao.SECRET)
+        fake_kakao.STATE.update(n=1001, mode='ok')
+        kakao._starts._times.clear()
+        return self
+
+    def __exit__(self, *_exc):
+        kakao.KEYS.unlink(missing_ok=True)
+        kakao.KEYS, kakao.AUTH, kakao.API = self.old
+        del os.environ['BETA_PUBLIC_HOST']
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def kakao_call(client, path, body, phone=None, status=200):
+    r = client.post('/kakao' + path, json=body, headers={'Authorization': f'Bearer {phone.token}'} if phone else {})
+    assert r.status_code == status, (path, r.status_code, r.text)
+    return r.json()
+
+
+def to_kakao(client, number, phone=None, find=None):
+    """Start, log in at Kakao as this number, and what Kakao sends back."""
+    fake_kakao.STATE['n'] = number
+    begun = kakao_call(client, '/start', {'find': phone is None if find is None else find}, phone)
+    connection = http.client.HTTPConnection('127.0.0.1', int(kakao.AUTH.rsplit(':', 1)[1]))
+    connection.request('GET', begun['url'].removeprefix(kakao.AUTH))
+    place = connection.getresponse().getheader('Location')
+    connection.close()
+    assert place.startswith('https://beta.example.test:10000/api/kakao/callback?'), place
+    return {k: v[0] for k, v in parse_qs(urlsplit(place).query).items() if k != 'error_description'} | {'nonce': begun['nonce']}
+
+
+def kakao_trip(client, number, phone=None, find=None):
+    return kakao_call(client, '/finish', to_kakao(client, number, phone, find), phone)
+
+
+def kakao_off_changes_nothing(client):
+    phone = Phone(client)
+    assert client.get('/kakao/ready').json() == {'on': False} and phone.call('GET', '/kakao') == {'on': False, 'since': None}
+    kakao_call(client, '/start', {}, phone, status=404)
+    kakao_call(client, '/start', {'find': True}, status=404)
+
+
+def kakao_finds_ones_own(client):
+    with FakeKakao():
+        mine, other = pair(client)
+        mine.add('카카오로 찾을 일정', '10:00')
+        users = len(devices.folders())
+        assert kakao_trip(client, 1001) == {'result': 'unknown', 'token': None}, 'nobody gets in with an account alone'
+        assert len(devices.folders()) == users
+        assert kakao_trip(client, 1001, mine) == {'result': 'linked', 'token': None} and mine.call('GET', '/kakao')['since']
+        assert kakao_trip(client, 1001, mine)['result'] == 'linked', 'once more is fine'
+        assert kakao_trip(client, 1002, mine)['result'] == 'other', 'a second account is not taken without a word'
+        found = kakao_trip(client, 1001)
+        assert found['result'] == 'found' and Phone(client, found['token']).titles() == ['카카오로 찾을 일정']
+        assert other.call('GET', '/kakao')['since'] is None and other.titles() == []
+        assert kakao_trip(client, 1002)['result'] == 'unknown'
+        # taken off: the data stays, the account finds nothing, and may be connected to someone else
+        mine.call('DELETE', '/kakao')
+        assert mine.titles() == ['카카오로 찾을 일정'] and mine.call('GET', '/kakao')['since'] is None
+        assert kakao_trip(client, 1001)['result'] == 'unknown' and kakao_trip(client, 1001, other)['result'] == 'linked'
+        # nothing of Kakao's is kept: no number, code or token, in any file
+        kept = b''.join(p.read_bytes() for p in devices.ROOT.parent.rglob('*') if p.is_file() and p != kakao.KEYS)
+        assert not any(t.encode() in kept for t in fake_kakao.STATE['tokens']) and fake_kakao.SECRET.encode() not in kept
+        with closing(access._open()) as db:
+            who, = db.execute('SELECT who FROM kakao').fetchone()
+        assert len(who) == 64 and who not in {hashlib.sha256(s.encode()).hexdigest() for s in ('1001', fake_kakao.KEY + ':1001')}
+        assert all(names == ['client_id', 'redirect_uri', 'response_type', 'state'] for path, names in fake_kakao.STATE['seen'] if path == '/oauth/authorize'), 'asks for nothing about the person'
+
+
+def kakao_two_schedules(client):
+    """The account has a schedule and this browser has another: nothing is joined or replaced without a yes."""
+    with FakeKakao():
+        first, second = pair(client)
+        first.add('전에 쓰던 일정', '10:00')
+        second.add('새로 만든 일정', '11:00')
+        kakao_trip(client, 2001, first)
+        for find in (False, True):
+            back = to_kakao(client, 2001, second, find)
+            assert kakao_call(client, '/finish', back, second) == {'result': 'choose', 'token': None}
+            assert second.titles() == ['새로 만든 일정'] and first.titles() == ['전에 쓰던 일정']
+        kakao_call(client, '/change', {'nonce': 'x' * 43}, second, status=409)
+        kakao_call(client, '/change', {'nonce': back['nonce']}, first, status=409)   # another browser, and the choice is gone
+        kakao_call(client, '/change', {'nonce': back['nonce']}, second, status=409)
+        back = to_kakao(client, 2001, second)
+        kakao_call(client, '/finish', back, second)
+        folder = devices._folder(second.token).name
+        moved = Phone(client, kakao_call(client, '/change', {'nonce': back['nonce']}, second)['token'])
+        assert moved.titles() == ['전에 쓰던 일정']
+        second.call('GET', '/todos', status=401)
+        again = Phone(client, redeem(client, access.invite(folder)))
+        assert again.titles() == ['새로 만든 일정'], 'the one that was left is still there for the owner to give back'
+        assert folder in [user['folder'] for user in access.users()]
+        # unlinked between the question and the yes
+        back = to_kakao(client, 2001, again)
+        kakao_call(client, '/finish', back, again)
+        first.call('DELETE', '/kakao')
+        kakao_call(client, '/change', {'nonce': back['nonce']}, again, status=409)
+        assert again.titles() == ['새로 만든 일정']
+
+
+def kakao_trips_cannot_be_forged(client):
+    with FakeKakao():
+        mine, other = pair(client)
+        finish = lambda back, phone=None: kakao_call(client, '/finish', back, phone)['result']  # noqa: E731
+        back = to_kakao(client, 3001, mine)
+        assert finish(back, mine) == 'linked' and finish(back, mine) == 'expired', 'once only'
+        assert finish(to_kakao(client, 3001) | {'state': 's' * 43}) == 'expired'
+        assert finish(to_kakao(client, 3001) | {'nonce': 'n' * 43}) == 'expired', 'an answer brought by another browser'
+        assert finish({}) == 'expired'
+        assert finish(to_kakao(client, 3002, mine), other) == 'expired' and finish(to_kakao(client, 3002, mine)) == 'expired'
+        late = to_kakao(client, 3001)
+        real, kakao.time.monotonic = kakao.time.monotonic, lambda: real() + kakao.SECONDS + 1
+        try:
+            assert finish(late) == 'expired'
+        finally:
+            kakao.time.monotonic = real
+        assert finish(to_kakao(client, 3001) | {'code': 'made-up'}) == 'expired'
+        kakao_call(client, '/start', {}, status=401)
+        assert other.call('GET', '/kakao')['since'] is None
+
+
+def kakao_fails_softly(client):
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    kakao.log.addHandler(handler)
+    try:
+        with FakeKakao():
+            mine = Phone(client)
+            assert kakao_trip(client, 0, mine)['result'] == 'cancelled'
+            for mode, word in (('down', 'down'), ('odd', 'down'), ('badkey', 'setup')):
+                back = to_kakao(client, 4001, mine)
+                fake_kakao.STATE['mode'] = mode
+                assert kakao_call(client, '/finish', back, mine)['result'] == word, mode
+            back, kakao.API, kept = to_kakao(client, 4001, mine), 'http://127.0.0.1:9', kakao.API
+            fake_kakao.STATE['mode'] = 'ok'
+            assert kakao_call(client, '/finish', back, mine)['result'] == 'down', 'nobody answers'
+            kakao.API = kept
+            assert mine.call('GET', '/kakao')['since'] is None
+            assert lines == ['카카오 로그인 실패: 503', '카카오 로그인 실패: KOE010'], lines
+            for _ in range(20):
+                client.post('/kakao/start', json={'find': True, 'address': '203.0.113.9'})
+            assert client.post('/kakao/start', json={'find': True, 'address': '203.0.113.9'}).status_code == 429
+    finally:
+        kakao.log.removeHandler(handler)
+
+
+def kakao_keys_are_kept_apart(client):
+    with FakeKakao():
+        mine = Phone(client)
+        kakao_trip(client, 5001, mine)
+        if os.name == 'nt':
+            allowed = subprocess.run(['icacls', str(kakao.KEYS)], capture_output=True, text=True, errors='replace').stdout
+            assert allowed.count(':(') == 1 and '(F)' in allowed, 'only this account may open it'
+        set_kakao.save(on=False)
+        assert client.get('/kakao/ready').json() == {'on': False} and mine.call('GET', '/kakao')['since'], 'off keeps who was connected'
+        set_kakao.save(on=True, client_secret=fake_kakao.SECRET)
+        assert kakao_trip(client, 5001)['result'] == 'found', 'saving the keys again keeps everyone'
+        done = backup.run(devices.ROOT.parent / 'devices-kakao-backups')
+        assert not [p for p in done.rglob('*') if 'kakao' in p.name]
+
+
+def old_access_db_learns_kakao(client):
+    phone = Phone(client)
+    phone.add('업데이트 전 일정', '10:00')
+    with closing(_connect(devices.ROOT / 'access.db')) as db:
+        db.execute('DROP TABLE kakao')
+        db.execute('PRAGMA user_version=1')
+        db.commit()
+    assert phone.titles() == ['업데이트 전 일정'] and phone.call('GET', '/kakao')['since'] is None
+
+
 def default_db_never_opened(_client):
     assert not DB_PATH.exists(), DB_PATH
-    root = devices.ROOT.absolute().as_uri()
+    root = devices.ROOT.absolute().as_uri()  # also the backups of the tests, which lie beside it
     assert OPENED and all(path.startswith(root) for path in OPENED), [p for p in OPENED if not p.startswith(root)]
 
 
 TESTS = [token_is_required, chat_and_undo_stay_apart, approvals_stay_apart, screens_stay_apart, edits, overlap_choices, correction_form,
          speech_needs_a_device,
-         places_stay_apart, many_at_once, ai_turns_overlap, busy, restart_keeps_data, no_device_no_db,
-         nothing_written_down, device_limit, default_db_never_opened]
+         diary_pages, activity_is_logged, old_device_gets_the_diary, places_stay_apart, many_at_once, ai_turns_overlap, busy, restart_keeps_data, no_device_no_db,
+         nothing_written_down, nobody_without_an_invite, invites, guessing_is_stopped, too_many_requests,
+         two_browsers_one_schedule, old_browsers_stay, backup_and_restore,
+         kakao_off_changes_nothing, kakao_finds_ones_own, kakao_two_schedules, kakao_trips_cannot_be_forged, kakao_fails_softly,
+         kakao_keys_are_kept_apart, old_access_db_learns_kakao, device_limit, default_db_never_opened]
 
 if __name__ == '__main__':
     import traceback
     failed = 0
-    with TestClient(main.app, base_url='http://127.0.0.1') as http:
+    with TestClient(main.app, base_url='http://127.0.0.1') as site:
         offline()  # startup wrapped the model calls; tests never reach a model
         for test in TESTS:
             try:
-                test(http)
+                test(site)
                 print('PASS', test.__name__)
             except Exception:
                 failed += 1

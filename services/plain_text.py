@@ -36,6 +36,7 @@ _RULES = [
     (re.compile(r'수행\s*회차'), '일정'),
     (re.compile(r'회차'), '일정'),
     (re.compile(r'Quest Log'), '오늘 화면'),
+    (re.compile(r'(?:왼쪽\s*)?(?:🗓️\s*)?캘린더 탭'), '스케쥴러의 캘린더'),
     (re.compile(r'\bTODO\b'), '할 일'),
     (re.compile(r'날짜을'), '날짜를'),
     (re.compile(r'일정는'), '일정은'),

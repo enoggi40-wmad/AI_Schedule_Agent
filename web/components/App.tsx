@@ -1,75 +1,129 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { ApiError, start, words } from '@/lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CUT_OFF } from '@/lib/api';
 import { today } from '@/lib/dates';
-import type { Screen } from '@/lib/types';
+import { address, HOME, isPlan, keepPlan, lastPlan, placeIn, PLANS, type Place } from '@/lib/place';
 import { CalendarScreen } from './CalendarScreen';
 import { Chat } from './Chat';
 import { DayScreen } from './DayScreen';
+import { DiaryScreen } from './DiaryScreen';
+import { Gate } from './Gate';
 import { Guide, guideSeen } from './Guide';
+import { answerIn, KakaoAnswer, type Answer } from './Kakao';
+import { MainScreen, QuestScreen } from './MainScreen';
+import { SettingsScreen } from './SettingsScreen';
 import { StoreProvider } from './store';
 import { TodoScreen } from './TodoScreen';
 
-type Tab = Screen['page'];
-const TABS: [Tab, string, string][] = [['today', '일정', '☀'], ['calendar', '캘린더', '▦'], ['todo', '할 일', '✓']];
+/** What a step in the history was, so closing it can go back instead of adding one more step. */
+type Step = { chat?: true; panel?: true; inside?: true };
+const step = () => (history.state ?? {}) as Step;
+const orNull = (day: string) => (day === today() ? null : day);
+
+const Tab = ({ label, icon, on, open }: { label: string; icon: string; on: boolean; open: () => void }) => (
+  <button aria-current={on ? 'page' : undefined} onClick={open}><span aria-hidden>{icon}</span>{label}</button>
+);
 
 export default function App() {
-  const [ready, setReady] = useState<'wait' | 'yes' | 'lost' | string>('wait');
-  const [tab, setTab] = useState<Tab>('today');
+  const [cutOff, setCutOff] = useState(false);
+  const [place, setPlace] = useState<Place | null>(null); // the address is not known on the server
   const [day, setDay] = useState(today);
   const [month, setMonth] = useState(today);
-  const [picked, setPicked] = useState<string | null>(null);
+  const [page, setPage] = useState(today);
   const [chat, setChat] = useState(false);
   const [guide, setGuide] = useState(false);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const here = useRef<{ step: Step; url: string }>({ step: {}, url: '/' });
 
-  const begin = (fresh = false) => start(fresh).then(() => { setReady('yes'); setGuide(!guideSeen()); },
-    (error) => setReady(error instanceof ApiError && error.status === 410 ? 'lost' : words(error)));
-  useEffect(() => { void begin(); }, []);
+  const show = useCallback((next: Place) => {
+    setPlace(next);
+    if (next.page === 'today') setDay(next.day ?? today());
+    if (next.page === 'diary') setPage(next.day ?? today());
+    if (next.page === 'calendar' && next.day) setMonth(next.day);
+    if (isPlan(next.page)) keepPlan(next.page);
+  }, []);
 
-  function goTo(screen: Screen) {
-    setTab(screen.page);
-    if (screen.page === 'today') setDay(screen.day ?? today());
-    if (screen.page === 'calendar') {
-      setMonth(screen.day ?? today());
-      setPicked(screen.day);
-    }
+  useEffect(() => {
+    const cut = () => setCutOff(true);
+    const back = () => {
+      // Back closes an open window first; the diary editor saves on its way out.
+      const box = [...document.querySelectorAll('dialog[open]')].pop();
+      if (box) {
+        history.pushState(here.current.step, '', here.current.url);
+        box.dispatchEvent(new Event('cancel', { cancelable: true }));
+        return;
+      }
+      const next = placeIn(location.hash);
+      if (address(next) === '/' && location.hash) history.replaceState(null, '', '/');
+      here.current = { step: step(), url: address(next) };
+      setChat(Boolean(step().chat));
+      show(next);
+    };
+    const start = placeIn(location.hash);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- what this browser has stored is not known on the server
+    setGuide(!guideSeen());
+    setAnswer((was) => was ?? answerIn(location.hash));
+    // An invite opened in a browser that is connected already: it keeps its own schedule, and the code leaves the address bar.
+    history.replaceState(null, '', address(start));
+    here.current = { step: {}, url: address(start) };
+    show(start);
+    addEventListener(CUT_OFF, cut);
+    addEventListener('popstate', back);
+    return () => {
+      removeEventListener(CUT_OFF, cut);
+      removeEventListener('popstate', back);
+    };
+  }, [show]);
+
+  function go(next: Place, { replace = false, as = {} as Step } = {}) {
+    const url = address(next);
+    const over = replace || step().chat || url === here.current.url; // the chat's own step gives way to where it leads
+    history[over ? 'replaceState' : 'pushState'](as, '', url);
+    here.current = { step: as, url };
     setChat(false);
+    show(next);
   }
+  function openChat() {
+    if (chat) return;
+    history.pushState({ chat: true }, '', here.current.url);
+    here.current = { step: { chat: true }, url: here.current.url };
+    setChat(true);
+  }
+  const closeChat = () => { if (step().chat) history.back(); else setChat(false); };
+  function setPicked(next: string | null) {
+    if (next) go({ page: 'calendar', day: next }, place?.day ? { replace: true, as: step() } : { as: { panel: true } });
+    else if (step().panel) history.back();
+    else go({ page: 'calendar', day: null }, { replace: true });
+  }
+  const inside = (page: 'settings' | 'quest') => go({ page, day: null }, { as: { inside: true } });
+  const leave = () => { if (step().inside) history.back(); else go(HOME, { replace: true }); };
+  const toPlan = (plan = lastPlan()) => go({ page: plan, day: plan === 'today' ? orNull(day) : null });
 
-  if (ready !== 'yes') {
-    return (
-      <main style={{ alignContent: 'center' }}>
-        {ready === 'wait' ? <p className="muted" role="status" style={{ textAlign: 'center' }}>일정을 여는 중…</p> : ready === 'lost' ? (
-          <section className="box empty" role="alert">
-            <h2>이 기기의 일정을 찾지 못했어요</h2>
-            <p className="muted">일정이 지워졌다는 뜻은 아닐 수 있어요. 먼저 다시 열어 보세요. 새로 시작하면 이 기기에서는 전 일정으로 돌아갈 수 없어요.</p>
-            <button className="main" onClick={() => { setReady('wait'); void begin(); }}>다시 열기</button>
-            <button onClick={() => { if (confirm('빈 일정으로 새로 시작할까요? 이 기기에서는 전 일정으로 돌아갈 수 없어요.')) { setReady('wait'); void begin(true); } }}>빈 일정으로 새로 시작</button>
-          </section>
-        ) : (
-          <section className="box empty" role="alert">
-            <h2>지금은 열 수 없어요</h2>
-            <p className="muted">{ready}</p>
-            <button className="main" onClick={() => { setReady('wait'); void begin(); }}>다시 열기</button>
-          </section>
-        )}
-      </main>
-    );
-  }
+  if (cutOff) return <Gate />;
+  const at = place?.page;
   return (
-    <StoreProvider openChat={() => setChat(true)} openGuide={() => setGuide(true)} goTo={goTo}>
-      {tab === 'today' && <DayScreen day={day} setDay={setDay} />}
-      {tab === 'calendar' && <CalendarScreen picked={picked} setPicked={setPicked} month={month} setMonth={setMonth} />}
-      {tab === 'todo' && <TodoScreen />}
+    <StoreProvider openChat={openChat} openGuide={() => setGuide(true)} goTo={(screen) => go({ page: screen.page, day: screen.day })}>
+      {at && isPlan(at) && (
+        <div className="switch" role="group" aria-label="스케쥴러 보기">
+          {PLANS.map(([key, label]) => <button key={key} aria-pressed={at === key} onClick={() => toPlan(key)}>{label}</button>)}
+        </div>
+      )}
+      {at === 'home' && <MainScreen openQuest={() => inside('quest')} openSettings={() => inside('settings')} />}
+      {at === 'settings' && <SettingsScreen onBack={leave} />}
+      {at === 'quest' && <QuestScreen onBack={leave} />}
+      {at === 'today' && <DayScreen day={day} setDay={(next) => go({ page: 'today', day: orNull(next) }, { replace: true })} />}
+      {at === 'calendar' && <CalendarScreen picked={place!.day} setPicked={setPicked} month={month} setMonth={setMonth} />}
+      {at === 'todo' && <TodoScreen />}
+      {at === 'diary' && <DiaryScreen key={page} day={page} setDay={(next) => go({ page: 'diary', day: orNull(next) }, { replace: true })} />}
       <nav className="tabs" aria-label="화면"><div>
-        {TABS.map(([key, label, icon]) => (
-          <button key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => { setTab(key); setPicked(null); }}>
-            <span aria-hidden>{icon}</span>{label}</button>
-        ))}
+        <Tab label="오늘의 하루" icon={'☀\uFE0E'} on={at === 'home' || at === 'settings' || at === 'quest'} open={() => go(HOME)} />
+        <Tab label="스케쥴러" icon="▦" on={at !== undefined && isPlan(at)} open={() => toPlan()} />
+        <Tab label="다이어리" icon={'✎\uFE0E'} on={at === 'diary'} open={() => go({ page: 'diary', day: orNull(page) })} />
       </div></nav>
-      {!chat && <button className="fab" aria-label="AI로 일정 관리" onClick={() => setChat(true)} />}
-      {guide && <Guide onClose={() => setGuide(false)} onStart={() => setChat(true)} />}
-      <Chat open={chat} shownDay={tab === 'today' ? day : null} onClose={() => setChat(false)} />
+      {!chat && at !== undefined && at !== 'home' && <button className="fab" aria-label="하루랑 대화하기" onClick={openChat} />}
+      {answer && <KakaoAnswer answer={answer} onClose={() => setAnswer(null)} />}
+      {guide && !answer && <Guide onClose={() => setGuide(false)} onStart={openChat} />}
+      <Chat open={chat} shownDay={at === 'home' || at === 'quest' ? today() : at === 'today' ? day : at === 'diary' ? page : null} onClose={closeChat} />
     </StoreProvider>
   );
 }
