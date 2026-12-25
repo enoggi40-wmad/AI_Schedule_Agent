@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 import api  # noqa: F401  (switches the database code to API mode; must stay first)
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.readers import AgentError
+from agent.model_call import Unavailable
 from api import access, chat, devices, kakao, runtime, screens
 from services import diary, places, speech
 from services.plain_text import plain
@@ -90,6 +91,11 @@ async def _server_busy(_request, _exc):
     return _error(503, '지금 다른 사람들의 질문에 답하고 있어요. 잠시 뒤 다시 보내 주세요.', **{'Retry-After': '10'})
 
 
+@app.exception_handler(Unavailable)
+async def _no_model(_request, _exc):
+    return _error(503, 'AI가 지금 답하지 못하고 있어요. 잠시 뒤 다시 보내 주세요.', **{'Retry-After': '10'})
+
+
 @app.exception_handler(chat.StaleButton)
 @app.exception_handler(screens.Changed)
 async def _changed(_request, _exc):
@@ -120,6 +126,7 @@ class ChatIn(Body):
     turn_id: str | None = Field(None, description='버튼이나 입력 칸으로 답할 때, 그 답에 있던 turn_id')
     form_value: bool = Field(False, description='정정 화면의 입력 칸(form)에서 고른 값이면 true')
     shown_day: str | None = Field(None, description='지금 화면에 보이는 날짜 (YYYY-MM-DD)')
+    send_id: str | None = Field(None, max_length=40, description='같은 문장을 다시 보낼 때 같은 값. 이미 처리했으면 그 답을 그대로 줘요')
 
 
 class DetailsIn(Body):
@@ -420,11 +427,25 @@ def chat_turn(body: ChatIn, device: Current):
         raise HTTPException(400, '내용을 적어 주세요.')
     access.talk(device)
     with runtime.chat_turn(), device.active(wait=2):
-        return chat.turn(device, body.text, turn_id=body.turn_id, form_value=body.form_value, shown_day=body.shown_day)
+        if body.send_id and body.send_id == device.answered[0]:
+            return device.answered[1]  # the answer got lost on the way: never do it twice
+        answer = chat.turn(device, body.text, turn_id=body.turn_id, form_value=body.form_value, shown_day=body.shown_day)
+        device.answered = (body.send_id, answer)
+        return answer
+
+
+@app.post('/chat/stop', tags=['채팅'])
+def chat_stop(device: Current):
+    """답을 기다리다 멈춰요. 아직 저장 전이면 아무것도 바뀌지 않아요."""
+    stopper = device.stopper  # no lock: the turn being stopped holds it
+    if stopper:
+        stopper.stop()
+    return {'ok': bool(stopper)}
 
 
 @app.get('/chat', tags=['채팅'])
-def chat_state(device: Current):
+def chat_state(device: Current, tasks: BackgroundTasks):
+    tasks.add_task(runtime.warm_up)
     with device.active(wait=2):
         return {'log': list(device.log), **chat.controls(device)}
 

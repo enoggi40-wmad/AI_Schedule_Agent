@@ -4,10 +4,9 @@ import re
 import os
 import sqlite3
 import difflib
-import urllib.request
 import urllib.error
 from datetime import datetime, date, timedelta, time
-from database.connection import db, DB_LOCK, MODEL, OLLAMA_URL, korea_now
+from database.connection import db, DB_LOCK, MODEL, korea_now
 from services.legacy import TRAVEL_SHORT, session_collision, session_valid, travel_sentence
 from services.calendar import format_session_interval
 from agent.readers import (AgentError, MAX_HISTORY_MESSAGES, MAX_TOOL_ROUNDS, NO_WORDS, YES_WORDS, _int, _now_date, _range, _read_calendar, _read_conflicts, _read_daily, _read_quest_log, _read_recommend, _read_search_todos, _read_sessions, _read_todo_details, _session, _session_query, _time, _todo)
@@ -24,6 +23,8 @@ from agent.actions import _stage_scoped_sessions, _stage_session_fields
 from agent import undo as _undo
 from agent.time_values import clock_value, duration_minutes, shifted_start
 from agent import understand as _understand
+from agent import talk as _talk
+from agent.model_call import post
 from agent import navigation as _navigation
 from services.priorities import recommend_text
 from agent import short_answers as _short
@@ -203,11 +204,8 @@ def ollama_chat_v26(messages):
     """실제 Ollama API tool_calls 응답을 그대로 전달한다. 테스트 시 교체 가능."""
     payload={'model':MODEL,'stream':False,'think':False,
              'options':{'temperature':0.2},'messages':messages,'tools':AGENT_TOOLS}
-    req=urllib.request.Request(OLLAMA_URL,data=json.dumps(payload,ensure_ascii=False).encode('utf-8'),
-                               headers={'Content-Type':'application/json'},method='POST')
     try:
-        with urllib.request.urlopen(req,timeout=150) as response:
-            result=json.load(response)
+        result=post(payload,150)
     except (ValueError, UnicodeError) as exc:
         raise AgentError('Ollama 응답을 JSON으로 읽지 못했어.') from exc
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
@@ -2519,13 +2517,21 @@ def agent_turn_v26(raw, ctx, *, client=None, registration_value=False):
     """One turn. In undo mode (6단계) a small change is saved at once and can be undone with '되돌려줘'."""
     if not registration_value:
         raw = _casual.normalize(raw)  # 12-18: '낼', '월욜', '담주', '12월 말까지'
+        if ctx.talk:
+            raw = _talk.rewrite(raw, ctx)
         parts = None if (ctx.pending or active_operation(ctx)) else _multi.split(raw)
         if parts:
             # 12-18: '내일 9시에 운동하고 10시에 영어공부 1시간씩 넣어줘': one after the other, one undo for both
             ctx.queued_turns = parts[1:]
-            return _run_queue(ctx, _one_turn(parts[0], ctx, client=client), client)
+            result = _run_queue(ctx, _one_turn(parts[0], ctx, client=client), client)
+            if ctx.talk:
+                _talk.after(ctx)
+            return result
     result = _one_turn(raw, ctx, client=client, registration_value=registration_value)
-    return _run_queue(ctx, result, client)
+    result = _run_queue(ctx, result, client)
+    if ctx.talk:
+        _talk.after(ctx)
+    return result
 
 
 def _run_queue(ctx, result, client):
@@ -2637,6 +2643,8 @@ def _missing_target(text, ctx):
     titles = [r['title'] for r in db.execute("SELECT title FROM todo WHERE canceled=0 AND COALESCE(progress,'')!='완료'")]
     if any(key in (t or '').replace(' ', '').lower() for t in titles):
         return None
+    if ctx.talk and _talk._named(text):
+        return None  # '운동이랑 치과 지워줘': both are known
     ctx.messages.append({'role': 'user', 'content': text})
     soon = [r['title'] for r in _session_query(korea_now().date().isoformat(),
                                                (korea_now().date() + timedelta(days=7)).isoformat())]
@@ -2705,6 +2713,10 @@ def _turn_v26(raw, ctx, *, client=None, registration_value=False):
         ctx.detail_offer = ctx.detail_todo_id = None
         ctx.messages.append({'role': 'user', 'content': text})
         return _reply(ctx, 'answered', small)
+    if ctx.talk and text and not registration_value:
+        known = _talk.before(text, ctx)
+        if known is not None:
+            return known
     bulk = _bulk.request(text) if text and not registration_value and _idle(ctx) else None
     if bulk:
         # 12-18: '오늘 거 다 내일로 미뤄줘': one proposal that moves every schedule left that day, with 승인
@@ -3008,6 +3020,8 @@ def _agent_turn(raw, ctx, *, client=None, registration_value=False):
             ctx.approval_reconfirm = True
         question = ctx.draft_question if ctx.draft and ctx.draft_question else '어떤 일정이나 작업을 말하는지 알려줘.'
         return _reply(ctx, 'needs_information', f'어떤 걸 뜻하는지 아직 알 수 없어. {question}')
+    if intent == Intent.UNRELATED and ctx.talk and not current:
+        intent = Intent.UNKNOWN  # '짜증나': 하루 answers it as talk
     if intent == Intent.UNRELATED:
         _audit_unchanged_registration(ctx)
         if ctx.pending:
@@ -3454,6 +3468,8 @@ def _process_turn(raw,ctx,*,client=None,intent=Intent.UNKNOWN):
             understood = _reply(ctx, 'needs_information', str(exc))
         if understood is not None:
             return understood
+    if ctx.talk and intent == Intent.READ and previous_pending is None and not (ctx.draft or ctx.repeat_draft or ctx.calendar_draft):
+        return _talk.question(user_text, ctx)
     for _ in range(MAX_TOOL_ROUNDS):
         messages=[{'role':'system','content':_system_prompt(ctx)}]+ctx.messages
         try:

@@ -58,6 +58,9 @@ class AgentContextV26:
     creation_details: dict | None = None
     understand_draft: dict | None = None  # a question the stage-2 reader asked (agent/understand.py)
     understand_tried: bool = False
+    talk: bool = False  # the web app's chat: everyday talk and follow-ups (agent/talk.py)
+    focus: tuple | None = None  # ('session' or 'todo', id) just talked about, for a follow-up with no name in it
+    focus_list: dict | None = None  # the list already looked at when focus was last set
     slot_draft: dict | None = None  # free-time suggestions for an existing TODO (agent/time_suggest.py)
 
     @property

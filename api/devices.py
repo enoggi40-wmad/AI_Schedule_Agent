@@ -41,12 +41,14 @@ class Device:
 
     def reset_chat(self):
         """A new conversation. In memory only: a server restart also clears it."""
-        self.ctx = AgentContextV26(ui_mode='streamlit', undo_mode=True)
+        self.ctx = AgentContextV26(ui_mode='streamlit', undo_mode=True, talk=True)
         self.log = []            # [{'role', 'text'}] shown in the chat
         self.turn_id = secrets.token_hex(8)  # buttons belong to the answer they came with
         self.offer_day = None    # "화면도 … 이동할까요?"
         self.link = None         # [캘린더에서 보기] under the last answer
         self.t_hint = False
+        self.stopper = None      # stops the question being answered (agent/model_call.py)
+        self.answered = (None, None)  # (send_id, answer) of the last sentence, for one sent twice
         self.proposal = None     # (id, ctx): a direct edit waiting for 승인
 
     @contextmanager

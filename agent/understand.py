@@ -10,10 +10,10 @@ import json
 import os
 import re
 import urllib.error
-import urllib.request
 from datetime import date, datetime, timedelta
 
-from database.connection import MODEL, OLLAMA_URL, db, korea_now
+from agent.model_call import post
+from database.connection import MODEL, db, korea_now
 from services.legacy import session_collision, session_valid
 from agent.readers import AgentError, _session, _session_query, _todo
 from agent.actions import (_BARE_REQUEST, _clean_todo_changes, _need_info, _registration_domain, _stage, _stage_reschedule_plan,
@@ -45,6 +45,12 @@ SCHEMA = {
     },
     'required': ['kind', 'targets'],
 }
+# The web app's chat also tells small talk, questions and impossible requests apart (agent/talk.py).
+TALK_KINDS = ('ask', 'chat', 'cant')
+MOODS = ('tired', 'sad', 'angry', 'worried', 'bored', 'lonely', 'happy', 'celebrate', 'love', 'cheer', 'hungry', 'sleepy', 'sick',
+         'hello', 'bye', 'sorry', 'praise', 'about_you', 'other')
+TALK_SCHEMA = {**SCHEMA, 'properties': {**SCHEMA['properties'], 'kind': {'type': 'string', 'enum': [*KINDS, *TALK_KINDS]},
+                                        'mood': {'type': 'string', 'enum': list(MOODS)}}}
 ACTION_KINDS = {'move', 'resize', 'delete', 'complete', 'deadline'}
 _REPEAT = re.compile(r'매일|매주|날마다|마다|반복')
 _CLOCK = re.compile(r'(?:(?:오전|오후|아침|저녁|밤|낮|새벽)\s*)?\d{1,2}\s*시(?!간)(?:\s*\d{1,2}\s*분|\s*반)?|\d{1,2}:\d{2}|정오|자정')
@@ -106,15 +112,7 @@ def _calendar_lines():
     return '\n'.join(weeks)
 
 
-def _prompt(text, ctx, view):
-    now = korea_now()
-    recent = [m for m in ctx.messages if m.get('role') in ('user', 'assistant') and m.get('content')][-4:]
-    history = '\n'.join(f"{'사용자' if m['role'] == 'user' else '앱'}: {str(m['content'])[:160]}" for m in recent)
-    system = f"""일정 앱의 문장 해석기다. 사용자 문장을 읽고 JSON 하나만 답한다. 대화하지 않는다.
-지금: {now:%Y-%m-%d %H:%M} ({WEEKDAYS[now.weekday()]}요일), 오늘 {now:%Y-%m-%d}, 내일 {(now + timedelta(days=1)):%Y-%m-%d}, 모레 {(now + timedelta(days=2)):%Y-%m-%d}
-{_calendar_lines()}
-
-kind:
+_RULES = """kind:
 - create: 새 일정·할 일 등록 ("~할 거야", "~있어", "~해야 해", "추가해줘")
 - move: 기존 일정의 날짜나 시작 시각 변경 ("옮겨", "미뤄", "바꾸재", "대신 ~에 할게", "말고 ~에")
 - resize: 기존 일정의 길이 변경 ("2시간 반만 할래", "150분으로 줄여", "30분 더", "1시간 하자")
@@ -131,21 +129,43 @@ date/time: 사용자가 말한 "새" 날짜(YYYY-MM-DD)·시각(HH:MM, 24시간)
 minutes: 새 전체 길이(분). 2시간 반=150, 1시간=60. add_minutes: "30분 더"=30, "30분 줄여"=-30.
 shift_minutes: 모두 "1시간씩 뒤로"=60, "30분 당겨"=-30. shift_days: 마감 "이틀 미뤄"=2.
 create: title은 할 일 이름만(날짜·시각·길이 빼고). deadline은 "~까지"의 날짜. minutes는 말한 길이만.
-없는 값은 지어내지 않는다.
+없는 값은 지어내지 않는다."""
+_RULES_PROMPT = """일정 앱의 문장 해석기다. 사용자 문장을 읽고 JSON 하나만 답한다. 대화하지 않는다.
+지금: {now:%Y-%m-%d %H:%M} ({weekday}요일), 오늘 {now:%Y-%m-%d}, 내일 {tomorrow:%Y-%m-%d}, 모레 {after:%Y-%m-%d}
+{calendar}
+
+""" + _RULES + """
 
 {view}"""
+_TALK_RULES = "일정 앱의 문장 해석기다. 사용자 문장을 읽고 JSON 하나만 답한다.\n\n" + _RULES.replace(
+    '- other: 조회, 질문, 추천, 인사, 그 밖의 것', """- ask: 자기 일정·할 일에 대한 질문 ("내일 바빠?", "면담 다음에 뭐 있어?")
+- chat: 인사, 기분, 잡담, 앱에 대한 말. mood를 고른다: tired(힘듦·지침) sad(슬픔·망함·속상) angry(짜증·화) worried(걱정·긴장·불안) bored(심심) lonely(외로움) happy(기분 좋음) celebrate(생일·합격·축하할 일) love(좋아해·보고싶어) cheer(응원·위로·칭찬해 달라) hungry(배고픔) sleepy(졸림) sick(아픔) hello(만남 인사) bye(작별·잘자) sorry(미안) praise(앱 칭찬) about_you(앱의 취향·마음을 물음) other
+- cant: 일정 앱이 할 수 없는 부탁이나 질문 ("날씨 어때?", "음악 틀어줘", "문자 보내줘", "맛집 찾아줘", "번역해줘")""")
+
+
+def _prompt(text, ctx, view):
+    now = korea_now()
+    recent = [m for m in ctx.messages if m.get('role') in ('user', 'assistant') and m.get('content')][-4:]
+    history = '\n'.join(f"{'사용자' if m['role'] == 'user' else '앱'}: {str(m['content'])[:160]}" for m in recent)
+    if ctx.talk:
+        # The rules come first and never change, so Ollama keeps them read between questions.
+        system = _TALK_RULES + f"""
+
+지금: {now:%Y-%m-%d %H:%M} ({WEEKDAYS[now.weekday()]}요일), 오늘 {now:%Y-%m-%d}, 내일 {(now + timedelta(days=1)):%Y-%m-%d}, 모레 {(now + timedelta(days=2)):%Y-%m-%d}
+{_calendar_lines()}
+
+{view}"""
+    else:
+        system = _RULES_PROMPT.format(now=now, weekday=WEEKDAYS[now.weekday()], tomorrow=now + timedelta(days=1),
+                                      after=now + timedelta(days=2), calendar=_calendar_lines(), view=view)
     user = (f'최근 대화:\n{history}\n\n' if history else '') + f'문장: {text}'
     return [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]
 
 
-def ask_model(messages):
+def ask_model(messages, schema=SCHEMA):
     """One structured answer from Ollama. Tests replace this function."""
-    payload = {'model': MODEL, 'stream': False, 'think': False, 'format': SCHEMA,
-               'options': {'temperature': 0}, 'messages': messages}
-    request = urllib.request.Request(OLLAMA_URL, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                                     headers={'Content-Type': 'application/json'}, method='POST')
-    with urllib.request.urlopen(request, timeout=90) as response:
-        result = json.load(response)
+    result = post({'model': MODEL, 'stream': False, 'think': False, 'format': schema,
+                   'options': {'temperature': 0, 'num_predict': 400}, 'messages': messages}, 90)
     return json.loads(result['message']['content'])
 
 
@@ -153,10 +173,10 @@ def understand(text, ctx):
     """The model's reading of the sentence, or None when the model is unavailable."""
     view, s_map, t_map = build_view(ctx)
     try:
-        parsed = ask_model(_prompt(text, ctx, view))
+        parsed = ask_model(_prompt(text, ctx, view), TALK_SCHEMA) if ctx.talk else ask_model(_prompt(text, ctx, view))
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, TypeError):
         return None
-    if not isinstance(parsed, dict) or parsed.get('kind') not in KINDS:
+    if not isinstance(parsed, dict) or parsed.get('kind') not in (*KINDS, *TALK_KINDS):
         return None
     parsed['targets'] = [str(t).strip().lower() for t in parsed.get('targets') or [] if str(t).strip()]
     return _checked(parsed, text), s_map, t_map
@@ -519,6 +539,12 @@ def _said(title, text):
 def _create(ctx, p, text):
     if not _said(p['title'], text):
         p['title'] = guess_title(text)
+    at = text.rfind(p['title']) if ctx.talk and p['title'] else -1
+    if at >= 0:  # '… 과제 내야돼' read as '과제': keep what is to be done with it ('과제 내기')
+        from agent.casual import tidy_title
+        whole = tidy_title(text[at:])
+        if re.fullmatch(re.escape(p['title']) + r'\s*(?:을|를)?\s*\S+기', whole):
+            p['title'] = whole
     if _GENERIC_TITLE.fullmatch(p['title']) or _BARE_REQUEST.fullmatch(text):
         p['title'] = ''
     if _REPEAT.search(text):
@@ -757,9 +783,26 @@ def act(p, s_map, t_map, text, ctx, *, creating=False):
     if kind == 'edit':
         p['field'] = cue or p['field']
         return _edit(ctx, p, s_map, t_map, text) if p['field'] else None
+    if ctx.talk and kind in ACTION_KINDS | {'edit', 'create'} and not creating:
+        from agent import talk
+        if talk.feels(text) and talk.no_change(text):
+            kind = p['kind'] = 'chat'  # '졸려' is not a change, whatever the model called it
+    elif ctx.talk and kind in (*TALK_KINDS, 'other'):
+        from agent import talk
+        if talk.tells_plan(text):
+            kind, p['title'] = 'create', guess_title(text)
+            p['kind'] = kind
+            p['date'] = p['date'] or _user_evidence(text)['date_value']
+    if kind in TALK_KINDS or (kind == 'other' and ctx.talk):
+        if creating or re.search(r'(?:추가|등록|넣어|잡아|옮겨|미뤄|바꿔|지워|삭제)\s*(?:해\s*)?(?:줘|주세요|줄래)', text):
+            return None  # a change was asked for, whatever the model called it
+        from agent import talk
+        return talk.answer('ask' if kind == 'other' else kind, p, text, ctx)
     if kind == 'other':
         return None
     sessions, todos = _targets(p, s_map, t_map, text, ctx)
+    if ctx.talk and kind == 'delete' and _ALL.search(text) and p['date'] and not _named_todos(text, t_map):
+        sessions = [row for row in s_map.values() if row['work_date'] == p['date']] or sessions  # '내일 일정 다 지워': all of that day
     # '내일 6시에 운동 1시간 할 거야': a new time with a length and no word of moving is a new plan.
     new_plan = kind == 'move' and not _MOVE_CUE.search(text) and _user_evidence(text)['minutes_value']
     if kind != 'create' and (creating or new_plan or not (sessions or todos or _ALL.search(text))) and (p['date'] or p['time'] or p['deadline']):
@@ -799,6 +842,11 @@ def act(p, s_map, t_map, text, ctx, *, creating=False):
             verb = {'move': '옮길', 'resize': '길이를 바꿀', 'delete': '지울'}[kind]
             return _choose(ctx, kind, upcoming, p, f'어떤 일정을 {verb}까요?')
         if kind == 'delete':
+            named = _named_todos(text, t_map) if ctx.talk else []
+            if len(named) > 1 and not evidence['date_value']:  # '운동이랑 치과 지워줘': both, when each has one time ahead
+                ahead = _sessions_of(named, s_map)
+                if len(ahead) == len({row['todo_id'] for row in ahead}) == len(named):
+                    return _delete(ctx, ahead)
             if len(sessions) > 1 and not _ALL.search(text):
                 return _choose(ctx, kind, sessions, p, '어떤 일정을 지울까요?')
             return _delete(ctx, sessions)

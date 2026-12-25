@@ -38,7 +38,7 @@ sqlite3.connect = _recorded
 
 from api import access, backup, devices, kakao, main, runtime, set_kakao  # noqa: E402
 from tests import fake_kakao  # noqa: E402
-from agent import controller, understand  # noqa: E402
+from agent import controller, talk, understand  # noqa: E402
 from config import DB_PATH  # noqa: E402
 from database import device_scope  # noqa: E402
 from database.connection import DB_LOCK, db, korea_now  # noqa: E402
@@ -60,6 +60,7 @@ def no_chat(_messages):
 def offline():
     understand.ask_model = no_model
     controller.ollama_chat_v26 = controller._REAL_CLIENT = no_chat
+    talk.ask_text = lambda _messages: '모름'
 
 
 offline()
